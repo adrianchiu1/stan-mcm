@@ -252,7 +252,10 @@ def test_flatten_posterior_no_sv_shape_and_variable_set(no_sv_lw_run: LWRun) -> 
     flat = _flatten_posterior(no_sv_lw_run)
     post = no_sv_lw_run.idata.posterior
     n_total = post.sizes["chain"] * post.sizes["draw"]
-    assert set(flat) == _STATIC | {"sigma_is", "sigma_pc"}
+    # "c" (since estimate_c, DECISIONS.md 2026-12-04): the per-draw r*
+    # loading, the spec §1.3 constant 1.0 for this default run.
+    assert set(flat) == _STATIC | {"sigma_is", "sigma_pc", "c"}
+    assert np.all(flat["c"] == 1.0)
     for name, arr in flat.items():
         assert arr.shape[0] == n_total, name
         assert np.all(np.isfinite(arr)), name
@@ -262,7 +265,8 @@ def test_flatten_posterior_sv_shape_and_variable_set(sv_lw_run: LWRun) -> None:
     flat = _flatten_posterior(sv_lw_run)
     post = sv_lw_run.idata.posterior
     n_total = post.sizes["chain"] * post.sizes["draw"]
-    assert set(flat) == _STATIC | {"h_is", "h_pc"}
+    assert set(flat) == _STATIC | {"h_is", "h_pc", "c"}
+    assert np.all(flat["c"] == 1.0)
     T = sv_lw_run.yobs.shape[0]
     for name in _STATIC:
         assert flat[name].shape == (n_total,), name
