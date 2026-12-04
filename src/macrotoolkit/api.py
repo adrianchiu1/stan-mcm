@@ -329,9 +329,10 @@ class Run:
     def param_table(self) -> pd.DataFrame:
         """Posterior median, 90% CI, R-hat, bulk/tail ESS for every scalar
         parameter -- the report's parameter table as a DataFrame."""
-        from macrotoolkit.report import param_table_rows
+        from macrotoolkit.report import fixed_params_of, param_table_rows
 
-        return pd.DataFrame(param_table_rows(self.idata)).set_index("name")
+        rows = param_table_rows(self.idata, fixed=fixed_params_of(self.spec))
+        return pd.DataFrame(rows).set_index("name")
 
     def report(self) -> Path:
         """Write (or rewrite) ``report.html`` into the run directory via the

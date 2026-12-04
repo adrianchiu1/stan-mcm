@@ -62,7 +62,9 @@ Reporting mapping (spec §3.1's y*/gap/g/z/r* series) is copied VERBATIM from
 ``tests/test_g5a_hlw_replication.py::_series_from_states``, per HANDOFF.md's
 explicit instruction -- never re-derived from spec prose:
 ``rstar = xi[:,3] + xi[:,5]``, ``g = xi[:,3]``, ``z = xi[:,5]``,
-``output_gap = yobs[:,0] - xi[:,0]``.
+``output_gap = yobs[:,0] - xi[:,0]`` -- with ``estimate_c`` (or a fixed
+c) the r* line generalizes to ``c * xi[:,3] + xi[:,5]`` at each draw's own
+c, which is bit-identical to the oracle mapping at c == 1.0.
 """
 from __future__ import annotations
 
@@ -84,8 +86,7 @@ from macrotoolkit.engine import (
 )
 from macrotoolkit.families.lw_sv import (
     LW_STATE_META,
-    NEUTRAL_R_RULE_TERMS,
-    require_c_is_one,
+    neutral_r_rule_terms,
     structural_coefficients,
 )
 from specs.schema.base import RunSpec
@@ -301,12 +302,30 @@ def _flatten_posterior(lw_run: LWRun) -> dict[str, np.ndarray]:
     arrays, flattened over (chain, draw) into one leading "sample" axis --
     done ONCE up front (not per-draw inside a hot loop) so the per-draw
     smoother loop below is plain numpy indexing, not repeated xarray
-    overhead."""
+    overhead.
+
+    Always carries ``"c"`` (the r* loading, one value per draw): the
+    posterior's own ``c`` under ``estimate_c: true``, else the run's
+    constant (1.0 by default, or ``model.options.fixed["c"]``). Parameters
+    in ``model.options.fixed`` are likewise broadcast from their known
+    constants, so per-draw consumers read ``flat[name][i]`` uniformly."""
+    from macrotoolkit.families.lw_sv import constant_c, fixed_params
+
     post = lw_run.idata.posterior
     n_total = post.sizes["chain"] * post.sizes["draw"]
+    fixed = fixed_params(lw_run.spec)
+    c_const = constant_c(lw_run.spec)
     names = list(_STATIC_PARAM_NAMES) + (["h_is", "h_pc"] if lw_run.sv_on else ["sigma_is", "sigma_pc"])
+    if c_const is None:
+        names.append("c")  # estimate_c: true -- c is a posterior variable
     flat: dict[str, np.ndarray] = {}
+    for name, value in fixed.items():
+        flat[name] = np.full(n_total, float(value))
+    if c_const is not None:
+        flat["c"] = np.full(n_total, c_const)
     for name in names:
+        if name in flat:
+            continue
         if name not in post.data_vars:
             raise ValueError(
                 f"Posterior in {lw_run.run_dir} has no variable {name!r} -- "
@@ -324,12 +343,11 @@ def _system_matrices_for_draw(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
     """Build one posterior draw's ``(F, Q, A, Z, R)`` system matrices, plus
     that draw's own ``h_is``/``h_pc`` paths (``None``/``None`` for a no-SV
-    draw). ``c`` is fixed at 1.0 (spec §1.3's default; ``estimate_c`` is
-    validated ``False`` everywhere in the current scope, per
-    ``specs.schema.lw_sv.LwSvOptions``)."""
+    draw). ``c`` is that draw's own r* loading, :func:`_draw_c`."""
     from macrotoolkit.smoother import build_lw_matrices, sv_diag_variance_path
 
     params = {name: float(flat[name][i]) for name in _STATIC_PARAM_NAMES}
+    c = _draw_c(flat, i)
     if sv_on:
         # sigma_is/sigma_pc: build_lw_matrices always needs SOME values to
         # construct its (F, Q, A, Z, R) tuple, but for an SV draw the
@@ -341,7 +359,7 @@ def _system_matrices_for_draw(
         # sigma_is/sigma_pc at all (see build_lw_matrices).
         params["sigma_is"] = 1.0
         params["sigma_pc"] = 1.0
-        F, Q, A, Z, _ = build_lw_matrices(params, c=1.0)
+        F, Q, A, Z, _ = build_lw_matrices(params, c=c)
         h_is = flat["h_is"][i]
         h_pc = flat["h_pc"][i]
         R = sv_diag_variance_path(h_is, h_pc)
@@ -349,8 +367,17 @@ def _system_matrices_for_draw(
 
     params["sigma_is"] = float(flat["sigma_is"][i])
     params["sigma_pc"] = float(flat["sigma_pc"][i])
-    F, Q, A, Z, R = build_lw_matrices(params, c=1.0)
+    F, Q, A, Z, R = build_lw_matrices(params, c=c)
     return F, Q, A, Z, R, None, None
+
+
+def _draw_c(flat: dict[str, np.ndarray], i: int) -> float:
+    """Draw ``i``'s r* = c*g + z loading. ``flat`` from
+    :func:`_flatten_posterior` always carries ``"c"``; a hand-built flat
+    dict without it (pre-estimate_c callers and tests) means spec §1.3's
+    default c = 1.0. For c == 1.0 every ``c * g + z`` below is bit-identical
+    to the former unweighted ``g + z`` (1.0 * x == x in IEEE double)."""
+    return float(flat["c"][i]) if "c" in flat else 1.0
 
 
 @dataclass
@@ -418,7 +445,8 @@ def compute_trend_cycle_draws(lw_run: LWRun, *, seed: int | None = None) -> Tren
         output_gap[j] = lw_run.yobs[:, 0] - xi[:, _S_YSTAR]
         g_arr[j] = xi[:, _S_G_M1]
         z_arr[j] = xi[:, _S_Z_M1]
-        rstar[j] = xi[:, _S_G_M1] + xi[:, _S_Z_M1]
+        # r* = c*g + z (spec §1.3) at this draw's own c.
+        rstar[j] = _draw_c(flat, int(i)) * xi[:, _S_G_M1] + xi[:, _S_Z_M1]
         if lw_run.sv_on:
             # h is log-VARIANCE (spec §1.5); exp(h/2) is the standard
             # deviation -- exp(h) would be the variance, a units bug.
@@ -603,14 +631,12 @@ def gap_pi_shock_decomposition(
             f"{len(y_full)}, {len(pi_full)}."
         )
 
-    # The engine itself is c-agnostic (Z carries c's weighting exactly),
-    # but the guard is kept: the surrounding HD reporting (r* = g + z in
-    # state_shock_decomposition's consumers, plots) still assumes c == 1,
-    # and silently returning bars a c != 1 caller cannot report correctly
-    # would reintroduce the failure mode the guard exists for.
-    coeffs = structural_coefficients(Z, A)
-    require_c_is_one(coeffs["c"], "gap_pi_shock_decomposition")
-
+    # c-general since estimate_c (DECISIONS.md 2026-12-04): the engine
+    # reads the r* = c*g + z feedback through Z's own lag-slot entries
+    # (c-weighted by build_lw_matrices), and no HD output sums g and z --
+    # the bars are gap/pi/y/growth plus the per-slot state components. The
+    # former require_c_is_one guard is replaced by the G6 identity pinned at
+    # c != 1 (tests/test_lw_sv_hlw_options.py).
     y_row = LW_STATE_META.obs_index("y")
     pi_row = LW_STATE_META.obs_index("pi")
     zeros_state = np.zeros((T, LW_STATE_META.n_state))
@@ -850,7 +876,7 @@ IRF_SHOCKS: tuple[str, ...] = ("ystar", "g", "z", "is", "pc")
 
 #: The 5 named responses (columns of the IRF grid) -- plans/S4-plan.md's
 #: "open question 3", user-confirmed 2026-08-31: gap, pi (the two
-#: measurement-equation observables besides y itself), r* (=g+z, c=1, the
+#: measurement-equation observables besides y itself), r* (=c*g+z, the
 #: trend real-rate aggregate), y (level, cumulative impulse -- distinguishes
 #: permanent from transitory shocks), g (trend growth's own path, the
 #: natural "own-response" column for the g shock).
@@ -924,6 +950,7 @@ def impulse_response_for_shock(
     shock: str,
     shock_size: float,
     horizon: int,
+    c: float | None = None,
 ) -> dict[str, np.ndarray]:
     """The theoretical impulse response of ONE structural shock (spec §3.2),
     at ONE posterior draw's system matrices, for ``horizon`` periods.
@@ -950,17 +977,20 @@ def impulse_response_for_shock(
 
     Returns :data:`IRF_RESPONSES` (``{"gap", "pi", "rstar", "y", "g"}``),
     each a length-``horizon`` array -- the same NAMED reporting mapping
-    used elsewhere in this module: ``rstar = state(g,-1) + state(z,-1)``,
+    used elsewhere in this module: ``rstar = c * state(g,-1) + state(z,-1)``,
     ``gap = y - state(ystar,0)``, ``g = state(g,-1)``.
+
+    ``c`` is the draw's r* loading; pass it explicitly (the posterior value
+    -- :func:`compute_irf_draws` does). ``None`` recovers it from ``Z``
+    via :func:`structural_coefficients` (exact at c == 1.0; within an ulp
+    or so otherwise, and 1.0 when a_r == 0, where Z does not carry c).
     """
     if shock not in IRF_SHOCKS:
         raise ValueError(
             f"impulse_response_for_shock: shock must be one of {IRF_SHOCKS!r}; got {shock!r}."
         )
-    # The rstar response below sums g+z unweighted (c == 1) -- the same
-    # guard Parts B/D apply (numerics-reviewer suggestion, S4.5: close the
-    # one place the c == 1 assumption was unguarded).
-    require_c_is_one(structural_coefficients(Z, A)["c"], "impulse_response_for_shock")
+    if c is None:
+        c = structural_coefficients(Z, A)["c"]
 
     impulse = np.zeros(horizon)
     impulse[0] = shock_size
@@ -981,7 +1011,7 @@ def impulse_response_for_shock(
     return {
         "gap": obs[:, y_row] - comp[:, _S_YSTAR],
         "pi": obs[:, pi_row],
-        "rstar": comp[:, _S_G_M1] + comp[:, _S_Z_M1],
+        "rstar": c * comp[:, _S_G_M1] + comp[:, _S_Z_M1],
         "y": obs[:, y_row],
         "g": comp[:, _S_G_M1],
     }
@@ -1031,7 +1061,7 @@ def compute_irf_draws(lw_run: LWRun) -> IRFDraws:
         F, Q, A, Z, R, h_is, h_pc = _system_matrices_for_draw(flat, i, lw_run.sv_on)
         for shock in IRF_SHOCKS:
             size = irf_shock_size(shock, flat, i, lw_run.sv_on, vol_ref, h_is, h_pc)
-            resp = impulse_response_for_shock(F, A, Z, shock, size, horizon)
+            resp = impulse_response_for_shock(F, A, Z, shock, size, horizon, c=_draw_c(flat, i))
             for name in IRF_RESPONSES:
                 responses[shock][name][j] = resp[name]
 
@@ -1079,6 +1109,7 @@ def simulate_fan_draw(
     sigma_h_pc: float | None,
     horizon: int,
     rng: np.random.Generator,
+    c: float = 1.0,
 ) -> dict[str, np.ndarray]:
     """One posterior draw's ONE stochastic fan-chart forward simulation
     (spec §3.3), ``horizon`` periods ahead of that draw's own terminal
@@ -1126,6 +1157,12 @@ def simulate_fan_draw(
     shocks, each period; one extra state draw after the loop for the r*
     alignment).
 
+    ``c`` is the draw's r* = c*g + z loading (default 1.0, spec §1.3): it
+    weights g in every r* this function forms -- the r_{T-1} seed
+    translation, the neutral rule (:func:`macrotoolkit.families.lw_sv.
+    neutral_r_rule_terms`), the reported r* path and the rate-gap
+    diagnostic. ``A``/``Z`` must have been built at the same c.
+
     Returns ``{"y_level", "y_growth_4q", "pi", "gap", "rstar",
     "rate_gap"}``, each length ``horizon``. Index ``t`` of ``y_level``/
     ``pi``/``gap``/``rstar`` is absolute period T+t+1 for ALL FOUR series
@@ -1160,7 +1197,7 @@ def simulate_fan_draw(
     xi_last = np.asarray(xi_last, dtype=np.float64)
     # Seed translation (see docstring): gap registers -> y levels; the
     # rate-gap seed -> r_{T-1}.
-    rstar_prev = xi_last[_S_G_M1] + xi_last[_S_Z_M1]  # r*_{T-1}
+    rstar_prev = c * xi_last[_S_G_M1] + xi_last[_S_Z_M1]  # r*_{T-1}
     obs_seeds = {
         "y": {
             1: float(gap_lag1 + xi_last[_S_YSTAR]),
@@ -1171,7 +1208,7 @@ def simulate_fan_draw(
     exog_seeds = {"r": {2: float(rate_gap_seed + rstar_prev)}}
 
     if forecast_r_rule == "neutral":
-        r_rule = StateLinearExogRule(LW_STATE_META, NEUTRAL_R_RULE_TERMS)
+        r_rule = StateLinearExogRule(LW_STATE_META, neutral_r_rule_terms(c))
     else:
         r_rule = ConstantExogRule(float(r_last))
 
@@ -1193,8 +1230,8 @@ def simulate_fan_draw(
     # the per-step (r-r*) INPUT -- exactly 0.0 under "neutral" because the
     # rule and this diagnostic read the same slots the same way.
     gap_path = y_level - states[:horizon, _S_YSTAR]
-    rstar_path = states[1:, _S_G_M1] + states[1:, _S_Z_M1]
-    rate_gap_path = r_resolved - (states[:horizon, _S_G_M1] + states[:horizon, _S_Z_M1])
+    rstar_path = c * states[1:, _S_G_M1] + states[1:, _S_Z_M1]
+    rate_gap_path = r_resolved - (c * states[:horizon, _S_G_M1] + states[:horizon, _S_Z_M1])
 
     y_hist_last4 = np.asarray(y_hist_last4, dtype=np.float64)
     y_growth_4q = np.empty(horizon)
@@ -1293,11 +1330,11 @@ def compute_fan_draws(lw_run: LWRun, *, seed: int | None = None) -> FanDraws:
     for j, i in enumerate(idx):
         i = int(i)
         F, Q, A, Z, R, h_is, h_pc = _system_matrices_for_draw(flat, i, lw_run.sv_on)
-        # The c == 1 guard: the fan's r* reporting (and the neutral rule's
-        # r := g + z resolution) sums g+z unweighted -- numerics-reviewer,
-        # S4; dormant today but fails loudly instead of silently
-        # corrupting the fan chart.
-        require_c_is_one(structural_coefficients(Z, A)["c"], "compute_fan_draws")
+        # r* = c*g + z at this draw's own c everywhere below (the former
+        # require_c_is_one guard, retired with estimate_c, DECISIONS.md
+        # 2026-12-04): the rate-gap seed here and simulate_fan_draw's r*
+        # reporting / neutral rule both take the same c.
+        c_i = _draw_c(flat, i)
         sim = simulate_smoother_draw(lw_run.yobs, lw_run.x, F, Q, A, Z, R, lw_run.xi00, lw_run.P00, rng)
         xi_draw = sim.xi_draw
 
@@ -1310,7 +1347,7 @@ def compute_fan_draws(lw_run: LWRun, *, seed: int | None = None) -> FanDraws:
         # (r-r*)_{T-1} ONLY -- the sole rate-gap value derivable before
         # simulate_fan_draw's own loop starts; see that function's
         # rate_gap_seed docstring for why (r-r*)_T cannot be seeded here.
-        rate_gap_seed = float(lw_run.r_full[-2] - (xi_draw[-1, _S_G_M1] + xi_draw[-1, _S_Z_M1]))
+        rate_gap_seed = float(lw_run.r_full[-2] - (c_i * xi_draw[-1, _S_G_M1] + xi_draw[-1, _S_Z_M1]))
         y_hist_last4 = lw_run.yobs[-4:, 0]
         r_last = float(lw_run.r_full[-1])
 
@@ -1331,7 +1368,7 @@ def compute_fan_draws(lw_run: LWRun, *, seed: int | None = None) -> FanDraws:
             xi_draw[-1], gap_lag1, gap_lag2, pi_lag1, pi_lag2, pi_lag3, pi_lag4,
             rate_gap_seed, y_hist_last4, r_last, rule,
             lw_run.sv_on, sigma_is_i, sigma_pc_i, h_is_last, h_pc_last,
-            sigma_h_is_i, sigma_h_pc_i, horizon, rng,
+            sigma_h_is_i, sigma_h_pc_i, horizon, rng, c=c_i,
         )
 
         y_level[j] = out["y_level"]
@@ -1403,7 +1440,12 @@ def compute_prior_predictive_draws(lw_run: LWRun, *, seed: int | None = None) ->
     reproducible default, same convention as the other compute_* entry
     points).
     """
-    from macrotoolkit.families.lw_sv import lw_mu_h0_anchors, sample_prior_params
+    from macrotoolkit.families.lw_sv import (
+        c_is_estimated,
+        fixed_params,
+        lw_mu_h0_anchors,
+        sample_prior_params,
+    )
     from macrotoolkit.run import build_render_context
     from macrotoolkit.smoother import _psd_sqrt, build_lw_matrices
 
@@ -1444,7 +1486,10 @@ def compute_prior_predictive_draws(lw_run: LWRun, *, seed: int | None = None) ->
     rng = np.random.default_rng(seed if seed is not None else lw_run.spec.sampler.seed)
 
     for j in range(n_draws):
-        params = sample_prior_params(priors, sv_on, rng, mu_h0_is=mu_h0_is, mu_h0_pc=mu_h0_pc)
+        params = sample_prior_params(
+            priors, sv_on, rng, mu_h0_is=mu_h0_is, mu_h0_pc=mu_h0_pc,
+            estimate_c=c_is_estimated(lw_run.spec), fixed=fixed_params(lw_run.spec),
+        )
         if sv_on:
             # build_lw_matrices needs SOME sigma_is/sigma_pc to shape R,
             # which the engine's SV noise model then replaces entirely --
@@ -1457,7 +1502,8 @@ def compute_prior_predictive_draws(lw_run: LWRun, *, seed: int | None = None) ->
         else:
             mat_params = params
             meas_noise = ConstantMeasurementNoise((params["sigma_is"], params["sigma_pc"]))
-        F, Q, A, Z, _ = build_lw_matrices(mat_params, c=1.0)
+        # c: the drawn c (estimate_c), the fixed c, or spec §1.3's 1.0.
+        F, Q, A, Z, _ = build_lw_matrices(mat_params, c=float(params.get("c", 1.0)))
 
         # Initial state from the run's own explicit prior (spec §2.2: no
         # ad-hoc diffuse hacks) -- one fresh draw per parameter point.

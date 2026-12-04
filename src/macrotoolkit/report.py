@@ -262,12 +262,26 @@ def _scalar_param_names(posterior) -> list[str]:
     return names
 
 
-def param_table_rows(idata) -> list[dict]:
+def fixed_params_of(spec) -> dict[str, float]:
+    """The spec's known-constant parameters (a family option named
+    ``fixed``, e.g. lw_sv's ``model.options.fixed``), ``{}`` if none."""
+    if spec is None:
+        return {}
+    return dict(getattr(spec.model.options, "fixed", None) or {})
+
+
+def param_table_rows(idata, fixed: dict[str, float] | None = None) -> list[dict]:
     """Posterior median, 90% CI (5th/95th percentile), R-hat, bulk/tail ESS
     for every scalar parameter (:func:`_scalar_param_names`) -- computed
     directly from the ArviZ posterior via ``numpy``/``arviz``, not read off
     ``diagnostics.json`` (which stores a worst-case reduction over any
-    vector dims). Shared by the report and ``Run.param_table()``."""
+    vector dims). Shared by the report and ``Run.param_table()``.
+
+    ``fixed`` (e.g. lw_sv's ``model.options.fixed``): known constants that
+    were never sampled. Each gets a row with its value as median and both
+    CI edges, NaN R-hat/ESS, and ``fixed: True``; every row then carries a
+    ``fixed`` key. With no fixed parameters the rows are exactly as
+    before (no ``fixed`` key)."""
     import arviz as az
 
     posterior = idata.posterior
@@ -297,6 +311,29 @@ def param_table_rows(idata) -> list[dict]:
                 "ess_tail": float(np.asarray(ess_tail_ds[name].values)),
             }
         )
+    if fixed:
+        for r in rows:
+            r["fixed"] = False
+        for name in sorted(fixed):
+            if name in names:
+                raise ValueError(
+                    f"Parameter {name!r} is declared fixed but is also a "
+                    f"sampled posterior variable -- the spec and the draws "
+                    f"disagree."
+                )
+            v = float(fixed[name])
+            rows.append(
+                {
+                    "name": name,
+                    "median": v,
+                    "ci_lo": v,
+                    "ci_hi": v,
+                    "rhat": float("nan"),
+                    "ess_bulk": float("nan"),
+                    "ess_tail": float("nan"),
+                    "fixed": True,
+                }
+            )
     return rows
 
 
@@ -305,23 +342,38 @@ def _param_table_rows(results: Any) -> list[dict]:
     return param_table_rows(results.idata)
 
 
+def _render_param_row(r: dict) -> str:
+    if r.get("fixed"):
+        return (
+            f"<tr><td>{_esc(r['name'])} (fixed)</td><td>{r['median']:.4g}</td>"
+            f"<td colspan=\"5\">fixed at a known constant (model.options.fixed) -- not sampled</td></tr>"
+        )
+    return (
+        f"<tr><td>{_esc(r['name'])}</td><td>{r['median']:.4g}</td>"
+        f"<td>{r['ci_lo']:.4g}</td><td>{r['ci_hi']:.4g}</td>"
+        f"<td>{r['rhat']:.4f}</td><td>{r['ess_bulk']:.0f}</td><td>{r['ess_tail']:.0f}</td></tr>"
+    )
+
+
 def _render_param_table(results: Any) -> str:
-    rows = param_table_rows(results.idata)
+    fixed = fixed_params_of(getattr(results, "spec", None))
+    rows = param_table_rows(results.idata, fixed=fixed)
     header = (
         "<tr><th>Parameter</th><th>Median</th><th>90% CI low (5%)</th>"
         "<th>90% CI high (95%)</th><th>R-hat</th><th>ESS bulk</th><th>ESS tail</th></tr>"
     )
-    body = "\n".join(
-        f"<tr><td>{_esc(r['name'])}</td><td>{r['median']:.4g}</td>"
-        f"<td>{r['ci_lo']:.4g}</td><td>{r['ci_hi']:.4g}</td>"
-        f"<td>{r['rhat']:.4f}</td><td>{r['ess_bulk']:.0f}</td><td>{r['ess_tail']:.0f}</td></tr>"
-        for r in rows
-    )
+    body = "\n".join(_render_param_row(r) for r in rows)
     caption = (
         "Scalar (time-invariant) parameters only -- vector-valued path "
         "parameters (e.g. an SV run's h and nu vectors) are omitted from "
         "this table; see the trend-cycle volatility panel above for those."
     )
+    if fixed:
+        caption += (
+            " Rows marked (fixed) are known constants set in the run spec "
+            "(model.options.fixed), passed to the model as data and never "
+            "sampled."
+        )
     return (
         "<h2>Parameter table</h2>\n"
         f'<p class="caption">{_esc(caption)}</p>\n'

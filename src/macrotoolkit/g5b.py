@@ -81,6 +81,7 @@ def compute_filtered_series_draws(lw_run, *, thin: int = 1) -> FilteredSeriesDra
     ``thin`` further thins the run's own ``outputs.smoother_draws``
     selection (an exhibit needs medians, not full band resolution)."""
     from macrotoolkit.results_lw import (
+        _draw_c,
         _flatten_posterior,
         _system_matrices_for_draw,
         select_draw_indices,
@@ -109,7 +110,8 @@ def compute_filtered_series_draws(lw_run, *, thin: int = 1) -> FilteredSeriesDra
         gap[j] = lw_run.yobs[:, 0] - xi_filt[:, s_ystar]
         g_arr[j] = xi_filt[:, s_g]
         z_arr[j] = xi_filt[:, s_z]
-        rstar[j] = xi_filt[:, s_g] + xi_filt[:, s_z]
+        # r* = c*g + z at this draw's own c (1.0 unless estimate_c / fixed c).
+        rstar[j] = _draw_c(flat, int(i)) * xi_filt[:, s_g] + xi_filt[:, s_z]
 
     return FilteredSeriesDraws(
         draw_indices=idx, dates=lw_run.dates, output_gap=gap, g=g_arr, z=z_arr, rstar=rstar
@@ -153,7 +155,23 @@ def build_exhibit(lw_run, *, vintage: str = "2019Q2", thin: int = 5) -> G5bExhib
     series on their common dates and compute the exhibit's summary
     statistics (mean/max absolute difference over the common sample and
     over 2000+, correlation, and the final-period difference -- the
-    numbers the attribution table cites)."""
+    numbers the attribution table cites).
+
+    Guarded to c == 1: the exhibit's written attribution
+    (:func:`exhibit_notes_markdown`) splits the r* difference as
+    ``z diff + g diff``, the c == 1 identity; with an estimated or fixed
+    c != 1 that text would be wrong (the series themselves are c-general,
+    :func:`compute_filtered_series_draws`)."""
+    from macrotoolkit.families.lw_sv import constant_c, require_c_is_one
+
+    c_const = constant_c(lw_run.spec)
+    if c_const is None:
+        raise NotImplementedError(
+            "build_exhibit: the G5b exhibit's written r* attribution assumes "
+            "c == 1.0 (r* diff = z diff + g diff); this run estimates c "
+            "(estimate_c: true). Use compute_filtered_series_draws directly."
+        )
+    require_c_is_one(c_const, "g5b.build_exhibit")
     ours = compute_filtered_series_draws(lw_run, thin=thin)
     pub = load_published_one_sided(vintage)
 
