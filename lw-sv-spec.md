@@ -62,6 +62,12 @@ r*_t = c·g_t + z_t
 ```
 `c` fixed at 1.0 by default; spec flag `estimate_c: true` promotes it to a parameter with prior N(1, 0.25²) truncated positive.
 
+**Implemented 2026-12-04** (DECISIONS.md, same date; purpose: bring the model as close as the Bayesian setting allows to HLW 2023, which estimates c and fixes λ_g, λ_z by median-unbiased estimation):
+
+- `model.options.estimate_c: true` — c is a sampled parameter `real<lower=0> c`, prior `priors.c` = N(1, 0.25²) truncated at 0, overridable (`priors: {c: {mu: 1.0, sd: 0.5}}`); overriding `priors.c` while c is not estimated is a hard error. Every downstream quantity uses r* = c·g + z at each draw's own c (trend-cycle r*, IRF r* response, fan-chart r* / neutral rule / rate-gap seed, prior-predictive check, G5b filtered r*); the HD needs no r* sum and is pinned by G6 at c ≠ 1.
+- `model.options.fixed: {name: value, …}` for name ∈ {sigma_ystar, sigma_g, sigma_z, c} — the named parameters are known constants, declared as Stan **data** (not sampled; no prior; a `priors:` override for a fixed name is a hard error). Values must be finite and > 0; units as the sampled parameter (sigma_g is the sd of the shock to the annualized g). `fixed: {c: v}` with `estimate_c: false` holds c at v ≠ 1; `fixed.c` with `estimate_c: true` is rejected. Fixed parameters appear in the parameter table marked "fixed". This is the nearest Bayesian equivalent of HLW's MUE-fixed λ_g, λ_z: HLW's λ_z ties σ_z to the IS-shock sd (λ_z = a_r·σ_z/σ_ỹ), which is stochastic under SV, so there is no constant for the ratio to scale; the trend shock scales are fixed directly instead (λ_g = σ_g/σ_y* could be imposed as a ratio, since σ_y* is constant here, but is not implemented).
+- An unused option leaves the rendered program and run identity of every existing spec byte-for-byte unchanged (pinned in `tests/test_lw_sv_hlw_options.py`).
+
 ### 1.4 Structural shocks (all model-identified; no rotation machinery)
 
 | Shock | Interpretation | Variance |
@@ -97,7 +103,7 @@ Shock standard deviation at t is exp(h_s,t / 2) if h is log-variance — **conve
 | μ_h0,s | N(2·ln(σ̂_OLS,s), 1) | Initialized from a rough OLS pass on data |
 | Initial states | y*_0 diffuse-ish N(y_0, 2²); g_0 ~ N(3, 1²) annualized; z_0 ~ N(0, 1²) | Weakly data-anchored |
 
-These are **defaults exposed in the spec schema**; all overridable per run. Prior-sensitivity of σ_g and σ_z must be documented with a small sweep in the example notebook — these priors do identification work.
+These are **defaults exposed in the spec schema**; all overridable per run. Since 2026-12-04 the three trend scales σ_y*, σ_g, σ_z also accept a **centred** prior, a normal truncated at 0, through the same override: `priors: {sigma_z: {dist: normal, mu: 0.114, sd: 0.02, lower: 0}}` (`lower` optional, must be 0; `mu` and `sd` both required; nothing is inherited from the half-normal default). c's prior, active only under `estimate_c: true`, is N(1, 0.25²) truncated at 0. Prior-sensitivity of σ_g and σ_z must be documented with a small sweep in the example notebook — these priors do identification work.
 
 ---
 

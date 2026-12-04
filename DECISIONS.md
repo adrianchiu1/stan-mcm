@@ -3,6 +3,97 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-04 — Validation of the three lw_sv options, and the numerics
+  review.** Fast suite (`-m "not slow"`, CmdStan 2.36.0, arviz 0.23.4):
+  untouched main 4a3e2ea **450 passed**; this branch **466 passed** (the
+  16 new tests in `tests/test_lw_sv_hlw_options.py`; two variable-set
+  pins in `test_results_lw.py` updated to include the per-draw `c`, all
+  1.0 for default runs). Slow-marked gates (G2/G3/G4, ucsv, notebooks)
+  not run: long fits. Unchanged-run pin: the four `examples/us_lw_sv`
+  specs render byte-identical programs and keep run ids 5b6e46d54c88,
+  08e472b94cda, 39e70ef8cf85, cd4a876dd00e (computed on main before the
+  change). Mirror gate (rendered Stan vs Python KF at 12 prior points
+  each; under estimate_c every point has c != 1): no-SV estimate_c; SV
+  estimate_c + fixed sigma_g/sigma_z + centred sigma_ystar prior; no-SV
+  fixed c = 0.8 + fixed sigma_ystar + centred sigma_z prior -- all pass
+  the 1e-8 gate, as does the automatic fit-time mirror check of the
+  tiny real run. G6 HD identity at c = 1.3 holds (1e-6 per period per
+  draw); IRF r* = c·g + z exactly; fan chart at c = 1.5 matches a
+  hand-derived zero-noise IS-curve value (0.75; the unweighted r* would
+  give 0.70) and the neutral rule's rate gap is exactly 0 at c = 1.3.
+  Recovery smoke check (NOT a gate; 3 simulated no-SV datasets, T = 200,
+  truth c = 1.3, sigma_g = sigma_z = 0.15 fixed at truth, 1 chain,
+  300 + 300 iterations, 0 divergences): every other parameter inside its
+  90% interval except b_y once; c medians 0.99, 1.03, 1.13, 90% intervals
+  covering 1.3 in 2 of 3 -- c is weakly identified on T = 200 and the
+  N(1, 0.25²) prior pulls it toward 1; on US data expect the prior to
+  matter (a sensitivity sweep over priors.c is advisable). Numerics
+  review: performed as a separate read-only pass over the full diff
+  against `.claude/agents/numerics-reviewer.md`'s checklist by the
+  implementing agent (no independent reviewer agent was available in this
+  session -- a fresh independent pass is still owed before merge). Units:
+  fixed sigma_g enters Q exactly as a sampled one (annualized g, /4 only
+  in the y* transition, via the unchanged `build_lw_matrices`); h
+  untouched. Spec: r* = c·g + z checked term by term in every changed
+  consumer; the IS-curve c weighting in Z checked independently of the
+  mirror by the hand-derived fan test. No must-fix found; one consider:
+  `impulse_response_for_shock(c=None)` recovers c from Z (1.0 when
+  a_r == 0), so callers should pass c explicitly, as `compute_irf_draws`
+  does.
+
+- **2026-12-04 — Pin `arviz>=0.17,<1`.** ArviZ 1.x changed `az.bfmi`'s
+  return (it yields labels, not per-chain floats), and
+  `run.compute_diagnostics`'s `[float(x) for x in az.bfmi(idata)]` then
+  crashed a real US run AFTER sampling with "could not convert string to
+  float: 'energy'". Pinned below 1 until `compute_diagnostics` is ported
+  to the 1.x API; tested on 0.23.4.
+
+- **2026-12-04 — lw_sv: three options to approach HLW 2023 (repository
+  owner's approval; branch `claude/lw-sv-hlw-match`).** Purpose: let the
+  LE1 model of the r* suite be pushed as close as the Bayesian setting
+  allows to the NY Fed's HLW 2023 estimates. HLW 2023 estimates c
+  (`unpack.parameters.stage3.R`: parameter `c`, H[1, 5:6] =
+  -c·a_r·2 on quarterly g; `rstar.stage3.R`: r* = 4g·c + z) and fixes
+  λ_g, λ_z by median-unbiased estimation (Q[4,4] = (λ_g σ_y*)²,
+  Q[7,7] = (λ_z σ_ỹ / a_r)²).
+  (1) `estimate_c: true` -- spec §1.3's flag, implemented as specified:
+  `real<lower=0> c`, prior `priors.c` = N(1, 0.25²) (truncation by the
+  constraint), overridable; overriding it while c is not estimated is a
+  hard error (variant-checked override rule). (2) `model.options.fixed:
+  {sigma_ystar|sigma_g|sigma_z|c: value}` -- named parameters become Stan
+  DATA, never sampled; a prior override for a fixed name is a hard error;
+  values finite and > 0. This is the nearest Bayesian equivalent of
+  fixing λ: λ_z scales the IS-shock sd, which is stochastic under SV, so
+  there is no constant for the ratio to scale; the shock scales are fixed
+  directly. Units are the model's own: sigma_g is the sd of the shock to
+  ANNUALIZED g, so an HLW-implied value is 4·λ_g·σ_y* (HLW's g is
+  quarterly); sigma_z = |λ_z·σ_ỹ / a_r| needs no conversion. Choosing
+  those values is the caller's decision, not this repository's.
+  (3) Centred priors: `priors: {sigma_z: {dist: normal, mu, sd, lower:
+  0}}` for sigma_ystar/sigma_g/sigma_z (mu and sd required, `lower`
+  optional and must be 0; nothing inherited from the half-normal
+  default, whose sd means something else). Offered for the three trend
+  scales only; sigma_is/sigma_pc/sigma_h keep half-normal.
+  Design choices: an EMPTY `fixed` is dropped from the serialized options
+  (a pydantic wrap serializer), so every spec that does not use it keeps
+  its estimation YAML and run id; the template's new branches render
+  nothing in the default case. Both pinned: the four example specs render
+  the byte-identical program and keep their run ids as computed on main
+  4a3e2ea (`tests/test_lw_sv_hlw_options.py`). Downstream, every r* is
+  now `c·g + z` at the draw's own c (1.0·g + z is bit-identical to the
+  old g + z): trend-cycle, IRF, fan chart (seed translation, neutral rule
+  via `neutral_r_rule_terms(c)`, r* path, rate-gap diagnostic), prior
+  predictive, G5b filtered series. `require_c_is_one` is removed from
+  `gap_pi_shock_decomposition` (the engine reads c through Z; no HD output
+  sums g and z; G6 is now pinned at c = 1.3), `impulse_response_for_shock`
+  and `compute_fan_draws`; it is KEPT on `g5b.build_exhibit`, whose
+  written attribution splits the r* difference as z + g (not
+  generalized). Fixed parameters appear in the parameter table (report
+  and `Run.param_table()`) as `fixed`; c appears as an ordinary sampled
+  row. Not done: HLW's COVID dummy φ and κ variance scaling (SV stands in
+  for κ by design), and a λ_g ratio parameterization (σ_g = λ_g σ_y* is
+  imposable here since σ_y* is constant, but not implemented).
+
 - **2026-09-05 — S9 numerics-reviewer pass over the WP1-WP3 change set
   (before the commit): NO must-fix; two should-fix, both dispositioned.**
   The reviewer hand-traced the eight `(Q, Z, R)` overload combinations
