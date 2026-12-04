@@ -9,9 +9,19 @@ Current scope (spec §7, S3):
   rejected with a clear error (they would render but are unvalidated).
   The list is normalized to the canonical order ``["is", "pc"]`` so run
   identity never depends on how a spec happened to order it.
-- ``estimate_c`` must be ``False`` -- spec §1.3's default. Promoting ``c``
-  to a parameter (prior N(1, 0.25²) truncated positive) is deferred; the
-  flag is validated, not silently ignored.
+- ``estimate_c`` (default ``False``, spec §1.3): ``True`` promotes ``c``
+  (r* = c*g + z) to a sampled parameter with prior N(1, 0.25²) truncated
+  at 0 (the ``c`` entry of ``DEFAULT_PRIORS``, overridable through
+  ``priors:`` like any other prior; overriding it while ``c`` is not
+  estimated is a hard error).
+- ``fixed`` (default empty): a mapping ``{name: value}`` that makes the
+  named parameters KNOWN CONSTANTS -- passed to Stan as data, never
+  sampled (``FIXABLE_PARAMS``: sigma_ystar, sigma_g, sigma_z, c). The
+  nearest Bayesian equivalent of HLW's median-unbiased fixing of
+  lambda_g/lambda_z (DECISIONS.md 2026-12-04). A fixed parameter has no
+  prior, so a ``priors:`` override for it is a hard error. An EMPTY
+  ``fixed`` is omitted from the serialized options, so specs that do not
+  use it keep their pre-existing canonical form and run identity.
 
 Priors: the §1.6 defaults live here as ``DEFAULT_PRIORS`` -- a single
 source of truth consumed by the Stan template's render context
@@ -31,7 +41,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+import math
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 #: Spec §1.6 default priors (plus the confirmed sigma_is/sigma_pc entry).
 #: Each value is (distribution, params) in the parameterization the Stan
@@ -51,6 +63,9 @@ DEFAULT_PRIORS: dict[str, dict] = {
     # No-SV constant IS/PC shock scales -- DECISIONS.md 2026-08-31, not spec §1.6.
     "sigma_is": {"dist": "half_normal", "sd": 1.0},
     "sigma_pc": {"dist": "half_normal", "sd": 1.0},
+    # r* = c*g + z loading (spec §1.3): only active with estimate_c: true;
+    # N(1, 0.25^2) truncated at 0 via the template's <lower=0> constraint.
+    "c": {"dist": "normal", "mu": 1.0, "sd": 0.25},
     # SV variant (spec §1.5-§1.6; only in renders with sv_shocks == [is, pc]).
     # sigma_h_*: log-variance random-walk scales.
     "sigma_h_is": {"dist": "half_normal", "sd": 0.2},
@@ -70,6 +85,17 @@ DEFAULT_PRIORS: dict[str, dict] = {
 #: finding, 2026-08-31).
 NO_SV_ONLY_PRIOR_NAMES = frozenset({"sigma_is", "sigma_pc"})
 SV_ONLY_PRIOR_NAMES = frozenset({"sigma_h_is", "sigma_h_pc", "mu_h0_is", "mu_h0_pc"})
+
+#: Parameters ``model.options.fixed`` may pin to a known constant (passed
+#: as Stan data, not sampled). sigma_g is the sd of the shock to the
+#: ANNUALIZED g (the same units as the sampled parameter).
+FIXABLE_PARAMS: tuple[str, ...] = ("sigma_ystar", "sigma_g", "sigma_z", "c")
+
+#: Trend-shock scales whose prior may be either the default half-normal
+#: ``{dist: half_normal, sd}`` or a CENTRED normal truncated at 0,
+#: ``{dist: normal, mu, sd}`` (optionally spelling ``lower: 0``) -- the
+#: <lower=0> parameter constraint carries the truncation.
+CENTRABLE_SCALE_PRIORS = frozenset({"sigma_ystar", "sigma_g", "sigma_z"})
 
 #: Initial-state prior (spec §1.6 "Initial states" row). y*_0 is anchored at
 #: the first observation of y at run time; the numbers here are the sds/means
@@ -167,6 +193,48 @@ class LwSvOptions(BaseModel):
     family: Literal["lw_sv"] = "lw_sv"
     sv_shocks: list[Literal["is", "pc"]] = Field(default_factory=list)
     estimate_c: bool = False
+    fixed: dict[Literal["sigma_ystar", "sigma_g", "sigma_z", "c"], float] = Field(
+        default_factory=dict,
+        description=(
+            "Parameters held at known constants (passed as Stan data, not "
+            "sampled), e.g. {sigma_g: 0.137, sigma_z: 0.114}. Values must "
+            "be finite and > 0."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_fixed(self, handler):
+        # An empty `fixed` is omitted so every spec that does not use it
+        # serializes exactly as before the option existed: the estimation
+        # YAML, and hence the run-identity hash, of existing runs is
+        # unchanged (pinned by tests/test_lw_sv_hlw_options.py).
+        data = handler(self)
+        if not self.fixed:
+            data.pop("fixed", None)
+        return data
+
+    @field_validator("fixed")
+    @classmethod
+    def _fixed_values_positive(cls, v: dict[str, float]) -> dict[str, float]:
+        for name, value in v.items():
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(
+                    f"model.options.fixed[{name!r}] must be a finite number "
+                    f"> 0 (a shock scale, or the positive r* loading c); "
+                    f"got {value!r}."
+                )
+        # Canonical key order: run identity must not depend on spec order.
+        return {k: float(v[k]) for k in sorted(v)}
+
+    @model_validator(mode="after")
+    def _c_estimated_or_fixed_not_both(self) -> "LwSvOptions":
+        if self.estimate_c and "c" in self.fixed:
+            raise ValueError(
+                "model.options: estimate_c: true and fixed: {c: ...} "
+                "contradict each other -- c is either sampled (estimate_c) "
+                "or a known constant (fixed), not both."
+            )
+        return self
 
     @field_validator("sv_shocks")
     @classmethod
@@ -184,15 +252,3 @@ class LwSvOptions(BaseModel):
             )
         # Canonical order: run identity must not depend on spec list order.
         return ["is", "pc"] if unique else []
-
-    @field_validator("estimate_c")
-    @classmethod
-    def _c_fixed_in_s2(cls, v: bool) -> bool:
-        if v:
-            raise ValueError(
-                "model.options.estimate_c: true is not implemented yet -- S2 "
-                "fixes c at 1.0 (spec §1.3's default; matches HLW 2017, whose "
-                "stage-3 model has no c term, i.e. c == 1 -- see "
-                "plans/S2-plan.md open question 1). Use estimate_c: false."
-            )
-        return v

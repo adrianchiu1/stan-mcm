@@ -94,10 +94,17 @@ SBC_STATIONARITY_PRIOR_CONFIG: dict[str, dict] = {
 
 #: The "neutral" forecast_r_rule's declaration (spec §3.3: r_{T+h} :=
 #: r*_{T+h}, neutral policy): r's previous-period value resolves as
-#: r* = g + z read off the named offset -1 slots -- valid for c == 1 only
-#: (the same require_c_is_one guard applies at the call site). Consumed by
-#: macrotoolkit.engine.StateLinearExogRule.
+#: r* = g + z read off the named offset -1 slots -- the c == 1 instance of
+#: :func:`neutral_r_rule_terms` (kept for callers that predate estimate_c).
+#: Consumed by macrotoolkit.engine.StateLinearExogRule.
 NEUTRAL_R_RULE_TERMS = {("g", -1): 1.0, ("z", -1): 1.0}
+
+
+def neutral_r_rule_terms(c: float) -> dict[tuple[str, int], float]:
+    """The neutral rule's r := r* = c*g + z, read off the named offset -1
+    slots, for a draw's own loading ``c`` (``c == 1.0`` reproduces
+    :data:`NEUTRAL_R_RULE_TERMS` exactly)."""
+    return {("g", -1): float(c), ("z", -1): 1.0}
 
 
 def structural_coefficients(Z: np.ndarray, A: np.ndarray) -> dict[str, float]:
@@ -214,7 +221,7 @@ def lw_mu_h0_anchors(y: np.ndarray, pi: np.ndarray, r: np.ndarray) -> tuple[floa
     return 2.0 * float(np.log(sigma_is)), 2.0 * float(np.log(sigma_pc))
 
 
-def build_stan_data(df) -> dict:
+def build_stan_data(df, spec=None) -> dict:
     """Map the loaded/mapped DataFrame to lw_sv's Stan `data` block.
 
     Convention (HLW's own, spec §1.2's lag structure): the loaded data
@@ -243,7 +250,7 @@ def build_stan_data(df) -> dict:
     mu_h0_is, mu_h0_pc = lw_mu_h0_anchors(
         df["y"].to_numpy(), df["pi"].to_numpy(), df["r"].to_numpy()
     )
-    return {
+    data = {
         "T": int(yobs.shape[0]),
         "yobs": yobs,
         "x": x,
@@ -252,6 +259,12 @@ def build_stan_data(df) -> dict:
         "mu_h0_is": mu_h0_is,
         "mu_h0_pc": mu_h0_pc,
     }
+    # model.options.fixed: each fixed parameter is a declared data entry of
+    # the rendered program (absent from the dict when nothing is fixed).
+    if spec is not None:
+        for name, value in fixed_params(spec).items():
+            data[name] = float(value)
+    return data
 
 
 def build_render_context(spec) -> dict:
@@ -261,12 +274,15 @@ def build_render_context(spec) -> dict:
     overriding a prior that is INACTIVE for the run's sv_shocks variant is
     a hard error too, so a typo'd override never silently does nothing)."""
     from specs.schema.lw_sv import (
+        CENTRABLE_SCALE_PRIORS,
         DEFAULT_PRIORS,
         NO_SV_ONLY_PRIOR_NAMES,
         SV_ONLY_PRIOR_NAMES,
     )
 
-    sv_on = bool(spec.model.options.sv_shocks)
+    opts = spec.model.options
+    sv_on = bool(opts.sv_shocks)
+    fixed = fixed_params(spec)
     inactive = NO_SV_ONLY_PRIOR_NAMES if sv_on else SV_ONLY_PRIOR_NAMES
     priors = {name: dict(entry) for name, entry in DEFAULT_PRIORS.items()}
     for name, override in spec.priors.items():
@@ -274,6 +290,20 @@ def build_render_context(spec) -> dict:
             raise ValueError(
                 f"priors[{name!r}] is not a parameter of the lw_sv "
                 f"family. Valid names: {sorted(priors)}."
+            )
+        if name in fixed:
+            raise ValueError(
+                f"priors[{name!r}] overrides the prior of a parameter that "
+                f"model.options.fixed holds at the known constant "
+                f"{fixed[name]!r} -- a fixed parameter has no prior, so the "
+                f"override would silently do nothing. Remove one of the two."
+            )
+        if name == "c" and not opts.estimate_c:
+            raise ValueError(
+                "priors['c'] overrides the prior of c, but c is not "
+                "estimated in this spec (model.options.estimate_c is false) "
+                "-- the override would silently do nothing. Set "
+                "estimate_c: true, or drop the override."
             )
         if name in inactive:
             variant = "sv_shocks: [is, pc]" if sv_on else "sv_shocks: []"
@@ -288,6 +318,9 @@ def build_render_context(spec) -> dict:
                 f"priors[{name!r}] must be a mapping of prior fields to "
                 f"override (e.g. {{sd: 0.5}}), got {override!r}."
             )
+        if name in CENTRABLE_SCALE_PRIORS and override.get("dist", priors[name]["dist"]) != priors[name]["dist"]:
+            priors[name] = _centred_scale_prior(name, override)
+            continue
         merged = {**priors[name], **override}
         unknown = set(merged) - set(priors[name])
         if unknown:
@@ -296,15 +329,78 @@ def build_render_context(spec) -> dict:
                 f"the default entry's fields are {sorted(priors[name])}."
             )
         priors[name] = merged
-    # estimate_c is validated false (specs/schema/lw_sv.py), so c is always
-    # the spec §1.3 default here. sv_shocks is [] or the canonical
-    # ["is", "pc"] (schema-normalized); the template's SV blocks render iff
-    # it is non-empty.
+    # sv_shocks is [] or the canonical ["is", "pc"] (schema-normalized); the
+    # template's SV blocks render iff it is non-empty. With estimate_c false
+    # and no fixed c, c is stamped as the spec §1.3 constant 1.0 (the
+    # pre-existing render, byte-for-byte); estimate_c makes it a parameter
+    # and fixed: {c: v} passes it as data.
     return {
         "c": 1.0,
         "priors": priors,
-        "sv_shocks": list(spec.model.options.sv_shocks),
+        "sv_shocks": list(opts.sv_shocks),
+        "estimate_c": bool(opts.estimate_c),
+        "fixed": dict(fixed),
     }
+
+
+def _centred_scale_prior(name: str, override: dict) -> dict:
+    """A trend-scale prior override that switches ``half_normal(sd)`` to a
+    CENTRED normal truncated at 0: ``{dist: normal, mu, sd}`` plus an
+    optional ``lower: 0`` (the parameter's own ``<lower=0>`` constraint
+    carries the truncation; any other ``lower`` is a hard error). Every
+    field must be given -- nothing is inherited from the half-normal
+    default, whose ``sd`` means something else (DECISIONS.md 2026-12-04)."""
+    if override.get("dist") != "normal":
+        raise ValueError(
+            f"priors[{name!r}].dist must be 'half_normal' (the default) or "
+            f"'normal' (a centred normal truncated at 0); got "
+            f"{override.get('dist')!r}."
+        )
+    allowed = {"dist", "mu", "sd", "lower"}
+    unknown = set(override) - allowed
+    if unknown:
+        raise ValueError(
+            f"priors[{name!r}] (dist: normal) has unknown field(s) "
+            f"{sorted(unknown)}; allowed fields are {sorted(allowed)}."
+        )
+    missing = {"mu", "sd"} - set(override)
+    if missing:
+        raise ValueError(
+            f"priors[{name!r}] (dist: normal) must give both mu and sd "
+            f"explicitly (missing {sorted(missing)}), e.g. "
+            f"{{dist: normal, mu: 0.114, sd: 0.02, lower: 0}}."
+        )
+    if "lower" in override and float(override["lower"]) != 0.0:
+        raise ValueError(
+            f"priors[{name!r}].lower must be 0 (the scale's own support); "
+            f"got {override['lower']!r}."
+        )
+    mu, sd = float(override["mu"]), float(override["sd"])
+    if not (np.isfinite(mu) and np.isfinite(sd) and sd > 0):
+        raise ValueError(
+            f"priors[{name!r}] (dist: normal) needs finite mu and sd > 0; "
+            f"got mu={override['mu']!r}, sd={override['sd']!r}."
+        )
+    return {"dist": "normal", "mu": mu, "sd": sd, "lower": 0.0}
+
+
+def fixed_params(spec) -> dict[str, float]:
+    """``model.options.fixed`` as a plain dict (``{}`` when unused)."""
+    return dict(getattr(spec.model.options, "fixed", None) or {})
+
+
+def c_is_estimated(spec) -> bool:
+    """Whether ``c`` is a sampled parameter (``estimate_c: true``)."""
+    return bool(getattr(spec.model.options, "estimate_c", False))
+
+
+def constant_c(spec) -> float | None:
+    """The run's constant r* loading c: the fixed value, else 1.0 (spec
+    §1.3's default) when c is not estimated; ``None`` when c is a sampled
+    parameter (read it per draw from the posterior)."""
+    if c_is_estimated(spec):
+        return None
+    return float(fixed_params(spec).get("c", 1.0))
 
 
 def sample_prior_params(
@@ -313,6 +409,9 @@ def sample_prior_params(
     rng: np.random.Generator,
     mu_h0_is: float | None = None,
     mu_h0_pc: float | None = None,
+    *,
+    estimate_c: bool = False,
+    fixed: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """Draw ONE parameter point from the lw_sv prior (S5-decisions item 7:
     the prior-predictive check simulates from the RUN'S OWN resolved
@@ -332,6 +431,14 @@ def sample_prior_params(
     and the initial log-variances ``h0_is``/``h0_pc`` ~ N(mu_h0, sd)
     (spec §1.5) -- the caller supplies the data-derived mu_h0 anchors
     (:func:`lw_mu_h0_anchors`).
+
+    ``estimate_c=True`` adds a ``c`` draw from ``priors["c"]`` truncated at
+    0; ``fixed`` (``model.options.fixed``) returns the named parameters at
+    their constants without drawing them (a fixed ``c`` is returned under
+    key ``"c"``). With neither, the draw dict and RNG stream are exactly
+    the pre-existing ones (no ``"c"`` key: c is the spec's constant 1.0).
+    A trend scale with a centred ``dist: normal`` prior is drawn from that
+    normal truncated at 0.
     """
 
     def draw(name: str, *, lower: float | None = None, upper: float | None = None, mean_override: float | None = None) -> float:
@@ -364,16 +471,34 @@ def sample_prior_params(
             f"{name!r} -- the template stamps only normal/beta/half_normal."
         )
 
+    fixed = dict(fixed or {})
+
+    def scale(name: str) -> float:
+        # A fixed parameter is a known constant: no prior, no RNG draw (so
+        # the stream for the remaining parameters is the unfixed one's
+        # minus that draw). lower=0.0 is the template's <lower=0>; it only
+        # bites for a centred `dist: normal` scale prior (half_normal
+        # ignores it).
+        if name in fixed:
+            return float(fixed[name])
+        return draw(name, lower=0.0)
+
     params: dict[str, float] = {
         "a1": draw("a1"),
         "a2": draw("a2"),
         "a_r": draw("a_r", upper=0.0),  # template constraint <upper=0>
         "b_pi": draw("b_pi"),
         "b_y": draw("b_y", lower=0.0),  # template constraint <lower=0>
-        "sigma_ystar": draw("sigma_ystar"),
-        "sigma_g": draw("sigma_g"),
-        "sigma_z": draw("sigma_z"),
+        "sigma_ystar": scale("sigma_ystar"),
+        "sigma_g": scale("sigma_g"),
+        "sigma_z": scale("sigma_z"),
     }
+    # c: a key only when it is not the spec §1.3 default constant (so the
+    # default draw dict -- and its RNG stream -- is unchanged).
+    if estimate_c:
+        params["c"] = draw("c", lower=0.0)  # template constraint <lower=0>
+    elif "c" in fixed:
+        params["c"] = float(fixed["c"])
     if sv_on:
         if mu_h0_is is None or mu_h0_pc is None:
             raise ValueError(
@@ -392,8 +517,13 @@ def sample_prior_params(
 
 def require_c_is_one(c: float, where: str) -> None:
     """Fail loudly if the system matrices imply ``c != 1.0`` (spec §1.3's
-    fixed default; ``estimate_c`` is hard-validated ``False`` everywhere in
-    current scope, ``specs/schema/lw_sv.py``).
+    default).
+
+    Since ``estimate_c`` / ``fixed: {c: ...}`` (DECISIONS.md 2026-12-04)
+    the trend-cycle, HD, IRF, fan-chart, prior-predictive and G5b
+    filtered-series computations weight g by each draw's own c and no
+    longer call this guard. It remains for code that is NOT generalized:
+    the G5b exhibit's written r* attribution (``g5b.build_exhibit``).
 
     Numerics-reviewer finding (S4): every downstream computation that sums
     ``g + z`` UNWEIGHTED (r* = g + z) is correct only for c == 1; with
@@ -434,10 +564,16 @@ def prior_scalar_sds(spec, df, n_draws: int = 10_000, seed: int = 20260902) -> d
             df["y"].to_numpy(), df["pi"].to_numpy(), df["r"].to_numpy()
         )
     rng = np.random.default_rng(seed)
+    fixed = fixed_params(spec)
     draws: dict[str, list[float]] = {}
     for _ in range(n_draws):
-        p = sample_prior_params(resolved, sv_on, rng, mu_h0_is=mu_h0_is, mu_h0_pc=mu_h0_pc)
+        p = sample_prior_params(
+            resolved, sv_on, rng, mu_h0_is=mu_h0_is, mu_h0_pc=mu_h0_pc,
+            estimate_c=c_is_estimated(spec), fixed=fixed,
+        )
         for k, v in p.items():
+            if k in fixed:  # a known constant has no prior to contract
+                continue
             draws.setdefault(k, []).append(v)
     return {k: float(np.std(np.asarray(v))) for k, v in draws.items()}
 
@@ -493,15 +629,24 @@ def mirror_points(spec, stan_data: dict, n: int, rng: np.random.Generator):
 
     priors = build_render_context(spec)["priors"]
     sv_on = bool(spec.model.options.sv_shocks)
+    estimate_c = c_is_estimated(spec)
+    # Fixed parameters are read back from the STAN DATA the program sees
+    # (not from the spec), so the mirror also checks that they reached it.
+    fixed = {name: float(stan_data[name]) for name in fixed_params(spec)}
     T = int(stan_data["T"])
     yobs, x, xi00, P00 = stan_data["yobs"], stan_data["x"], stan_data["xi00"], stan_data["P00"]
+    sampled = [k for k in ("a1", "a2", "a_r", "b_pi", "b_y", "sigma_ystar", "sigma_g", "sigma_z") if k not in fixed]
+    if estimate_c:
+        sampled.append("c")
     points = []
     for _ in range(n):
         params = sample_prior_params(
             priors, sv_on, rng,
             mu_h0_is=stan_data.get("mu_h0_is"), mu_h0_pc=stan_data.get("mu_h0_pc"),
+            estimate_c=estimate_c, fixed=fixed,
         )
-        inits = {k: params[k] for k in ("a1", "a2", "a_r", "b_pi", "b_y", "sigma_ystar", "sigma_g", "sigma_z")}
+        c = float(params.get("c", 1.0))
+        inits = {k: params[k] for k in sampled}
         if sv_on:
             nu_is = rng.standard_normal(T)
             nu_pc = rng.standard_normal(T)
@@ -517,14 +662,14 @@ def mirror_points(spec, stan_data: dict, n: int, rng: np.random.Generator):
             # (mu_h0 + sd * raw) so both sides see the identical point.
             h0_is = stan_data["mu_h0_is"] + priors["mu_h0_is"]["sd"] * inits["h0_is_raw"]
             h0_pc = stan_data["mu_h0_pc"] + priors["mu_h0_pc"]["sd"] * inits["h0_pc_raw"]
-            F, Q, A, Z, _ = build_lw_matrices({**params, "sigma_is": 1.0, "sigma_pc": 1.0}, c=1.0)
+            F, Q, A, Z, _ = build_lw_matrices({**params, "sigma_is": 1.0, "sigma_pc": 1.0}, c=c)
             R = sv_diag_variance_path(
                 sv_rw_noncentered(h0_is, params["sigma_h_is"], nu_is),
                 sv_rw_noncentered(h0_pc, params["sigma_h_pc"], nu_pc),
             )
         else:
             inits.update(sigma_is=params["sigma_is"], sigma_pc=params["sigma_pc"])
-            F, Q, A, Z, R = build_lw_matrices(params, c=1.0)
+            F, Q, A, Z, R = build_lw_matrices(params, c=c)
         points.append(MirrorPoint(inits=inits, loglik_python=kalman_loglik(yobs, x, F, Q, A, Z, R, xi00, P00)))
     return points
 
