@@ -42,7 +42,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from macrotoolkit.families.base import Const, ExogLag, ObsLag, ObsLagMean, StateSpaceMeta
-from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, inv_gamma_alpha_beta
+from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, inv_gamma_alpha_beta, inv_wishart_scale, validate_inv_wishart
 from specs.schema.authored_structure import CONST_STATE, ModelStructure
 from specs.schema.equations import Expr, Num, evaluate
 
@@ -97,24 +97,78 @@ class _QTerm:
     shock: str
 
 
-def _q_terms(meta: StateSpaceMeta) -> dict[tuple[int, int], tuple[_QTerm, ...]]:
+@dataclass(frozen=True)
+class _QBlockTerm:
+    """E8: one ``coef * Sigma_block[a, b]`` term of a Q entry (``coef =
+    B[i, a] * B[j, b]`` over the block's members ``a``, ``b``, 0-based in
+    the block's declared order)."""
+
+    coef: float
+    block: str
+    a: int
+    b: int
+
+
+def _q_terms(meta: StateSpaceMeta, blocks: Mapping[str, tuple[str, ...]] | None = None) -> dict[tuple[int, int], tuple]:
     """``Q = sum_s var_s b_s b_s'`` entry by entry, shocks in declared
     order, zero products dropped; the SAME term lists the Stan emitter
     prints, so both sides accumulate identical operations in identical
-    order (lower triangle mirrored)."""
+    order (lower triangle mirrored). E8: the members of a correlated block
+    are skipped in that sum and contribute ``sum_{a,b} B[i,a] B[j,b]
+    Sigma[a,b]`` instead, after the orthogonal terms -- blocks in structure
+    order, ordered member pairs ``(a, b)`` row-major -- so a model without
+    blocks gets exactly the pre-E8 term lists."""
     n = meta.n_state
     B = meta.loading_matrix()
-    out: dict[tuple[int, int], tuple[_QTerm, ...]] = {}
+    blocks = dict(blocks or {})
+    in_block = {s for members in blocks.values() for s in members}
+    col = {s: k for k, s in enumerate(meta.state_shocks)}
+    out: dict[tuple[int, int], tuple] = {}
     for i in range(n):
         for j in range(i, n):
-            terms = []
+            terms: list = []
             for k, s in enumerate(meta.state_shocks):
+                if s in in_block:
+                    continue
                 c = B[i, k] * B[j, k]
                 if c != 0.0:
                     terms.append(_QTerm(float(c), s))
+            for name, members in blocks.items():
+                for a, sa in enumerate(members):
+                    for b, sb in enumerate(members):
+                        c = B[i, col[sa]] * B[j, col[sb]]
+                        if c != 0.0:
+                            terms.append(_QBlockTerm(float(c), name, a, b))
             if terms:
                 out[(i, j)] = tuple(terms)
     return out
+
+
+def block_key(block: str, a: int, b: int) -> str:
+    """The flat scalar key of a block's covariance entry ``(a, b)``
+    (0-based in; 1-based, upper triangle out): ``"Sig[1,2]"``."""
+    i, j = (a, b) if a <= b else (b, a)
+    return f"{block}[{i + 1},{j + 1}]"
+
+
+def draw_inv_wishart(df: float, S: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """One draw of ``Sigma ~ IW_p(df, S)`` by Bartlett: ``Sigma^-1 = W ~
+    Wishart_p(df, S^-1)``, ``W = L A A' L'`` with ``L = chol(S^-1)``,
+    ``A`` lower triangular, ``A_ii = sqrt(chi^2_{df - i})`` (i = 0..p-1,
+    drawn first, in order) and ``A_ij ~ N(0, 1)`` below the diagonal (then,
+    row-major). Returned exactly symmetric."""
+    S = np.asarray(S, dtype=np.float64)
+    p = S.shape[0]
+    L = np.linalg.cholesky(np.linalg.inv(S))
+    A = np.zeros((p, p))
+    for i in range(p):
+        A[i, i] = np.sqrt(rng.chisquare(df - i))
+    for i in range(p):
+        for j in range(i):
+            A[i, j] = rng.standard_normal()
+    LA = L @ A
+    Sigma = np.linalg.inv(LA @ LA.T)
+    return 0.5 * (Sigma + Sigma.T)
 
 
 @dataclass(frozen=True)
@@ -188,6 +242,49 @@ class CompiledModel:
         is drawn too but enters the program non-centered as
         ``h0_<s>_raw``)."""
         return tuple(self.structure.params) + tuple(f"sigma_h_{s}" for s in self.sv_shocks)
+
+    # --- E8: correlated shock blocks ----------------------------------
+    @property
+    def blocks(self) -> dict[str, tuple[str, ...]]:
+        """Block name -> ordered member shocks (empty without blocks)."""
+        return self.structure.blocks
+
+    @property
+    def block_keys(self) -> tuple[str, ...]:
+        """The flat scalar keys of every block's covariance entries
+        (``"Sig[1,1]", "Sig[1,2]", "Sig[2,2]"``: upper triangle, row-major),
+        carried in parameter dicts alongside :attr:`param_names`."""
+        out = []
+        for b, members in self.blocks.items():
+            p = len(members)
+            out += [block_key(b, i, j) for i in range(p) for j in range(i, p)]
+        return tuple(out)
+
+    def block_matrix(self, params: Mapping[str, float], block: str) -> np.ndarray:
+        """A block's covariance matrix from the flat keys in ``params``."""
+        p = len(self.blocks[block])
+        M = np.empty((p, p))
+        for i in range(p):
+            for j in range(p):
+                M[i, j] = float(params[block_key(block, i, j)])
+        return M
+
+    def block_params(self, block: str, matrix) -> dict[str, float]:
+        """The flat keys of one block from its (p, p) matrix (upper triangle)."""
+        M = np.asarray(matrix, dtype=np.float64)
+        p = len(self.blocks[block])
+        return {block_key(block, i, j): float(M[i, j]) for i in range(p) for j in range(i, p)}
+
+    def block_of(self, shock: str) -> tuple[str, int] | None:
+        return self.structure.block_of(shock)
+
+    def shock_sd(self, shock: str, params: Mapping[str, float]) -> float:
+        """A constant-scale shock's sd: its ``sd`` parameter, or (E8) the
+        square root of its block variance."""
+        hit = self.block_of(shock)
+        if hit is not None:
+            return float(np.sqrt(float(params[block_key(hit[0], hit[1], hit[1])])))
+        return float(params[self.structure.shock_scale_param[shock]])
 
     def shock_variance_expr(self, shock: str) -> str:
         """How the shock's VARIANCE is written in Stan: ``square(sigma)``
@@ -286,7 +383,10 @@ class CompiledModel:
         for (i, j), terms in self.q_terms.items():
             acc = None
             for term in terms:
-                contrib = term.coef * self._shock_variance(term.shock, params, h)
+                if isinstance(term, _QBlockTerm):  # E8: coef * Sigma[a, b], the template's text
+                    contrib = term.coef * float(params[block_key(term.block, term.a, term.b)])
+                else:
+                    contrib = term.coef * self._shock_variance(term.shock, params, h)
                 acc = contrib if acc is None else acc + contrib
             if tv:
                 Q[:, i, j] = acc
@@ -498,6 +598,11 @@ class CompiledModel:
                 )
             if merged.get("dist") != priors[name]["dist"]:
                 raise ValueError(f"priors[{name!r}]: the distribution family ({priors[name]['dist']!r}) is structure, not an overridable field.")
+            if merged.get("dist") == "inv_wishart":  # E8: re-validate an overridden (df, mode)
+                try:
+                    validate_inv_wishart(merged["df"], merged["mode"], p=len(self.blocks[name]), where=f"priors[{name!r}]")
+                except ValueError as exc:
+                    raise ValueError(str(exc)) from None
             priors[name] = merged
         return priors
 
@@ -535,6 +640,12 @@ class CompiledModel:
                 out[name] = float(rng.beta(entry["a"], entry["b"]))
             else:  # pragma: no cover -- the schema's Prior union
                 raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")
+        # E8: each block's covariance ~ IW(df, S = mode * (df + p + 1)),
+        # carried as its flat keys (CompiledModel.block_keys).
+        for b in self.blocks:
+            entry = priors[b]
+            S = np.asarray(inv_wishart_scale(entry["df"], entry["mode"]), dtype=np.float64)
+            out.update(self.block_params(b, draw_inv_wishart(float(entry["df"]), S, rng)))
         for shock in self.sv_shocks:
             key = f"mu_h0_{shock}"
             if anchors is None or key not in anchors:
@@ -611,7 +722,7 @@ def compile_model(options: AuthoredOptions | Mapping[str, Any]) -> CompiledModel
         meta=meta,
         prior_table=options.prior_table(),
         bounds=options.bounds(),
-        q_terms=_q_terms(meta),
+        q_terms=_q_terms(meta, structure.blocks),
         canonical_id=key,
         r_terms=_r_terms(structure),
     )

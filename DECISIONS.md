@@ -72,13 +72,20 @@ Newest first.
   sd);` (the constraint carries the truncation; the normalising constant
   is a constant); the Python sampler draws by rejection on `s > 0`. The
   authored option is made to agree: a shock `sd` parameter may carry
-  `{dist: normal, mu, sd, lower: 0}`; `lower` may be omitted and is then
-  set to 0 (the canonical form spells it), any other `lower` or any
-  `upper` is an error. The stamped statement and the sampler are the
-  existing normal ones, which are 9532a6f's. One difference remains by
-  design: in lw_sv the switch from half_normal is a per-run prior
-  override; in the authored family the distribution is part of the model
-  definition (the authored rule since S7), and `mu`/`sd` stay overridable.
+  `{dist: normal, mu, sd, lower: 0}`; any other `lower` or any `upper` is
+  an error. AMENDED before any run, on reading the existing tests: the
+  first text here let `lower` be omitted (lw_sv's rule), but in the
+  authored grammar an omitted bound MEANS untruncated, and
+  `tests/test_authoring_compile.py` pins that `{dist: normal, mu: 0, sd:
+  1}` on a shock sd is an error; silently truncating would give the same
+  text a new meaning. So `lower: 0` must be spelled (the canonical form
+  is then 9532a6f's stored form, `{dist: normal, mu, sd, lower: 0.0}`).
+  The stamped statement and the sampler are the existing normal ones,
+  which are 9532a6f's. Two differences remain by design: in lw_sv the
+  switch from half_normal is a per-run prior override, and lw_sv accepts
+  an omitted `lower`; in the authored family the distribution is part of
+  the model definition (the authored rule since S7), and `mu`/`sd` stay
+  overridable.
   (5) **Python mirror.** The filter, RTS and DK smoothers are dense and
   already take a full `Q` (lw_sv's `Q[0, 3]` has always been off-diagonal;
   the DK plus path uses an eigen square root); unchanged. A block's

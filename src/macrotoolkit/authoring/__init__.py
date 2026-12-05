@@ -38,14 +38,17 @@ from macrotoolkit.authoring.compile import CompiledModel, compile_model, compile
 from macrotoolkit.authoring.dsl import (  # noqa: F401
     Model,
     beta,
+    block,
     first_obs,
     forecast,
     half_normal,
     init,
     inv_gamma,
+    inv_wishart,
     log_var_diff,
     normal,
     shock,
+    shock_block,
     sv,
 )
 from macrotoolkit.authoring.var import minnesota_priors, var, var_parts  # noqa: F401
@@ -61,6 +64,9 @@ __all__ = [
     "normal",
     "half_normal",
     "inv_gamma",
+    "inv_wishart",
+    "shock_block",
+    "block",
     "beta",
     "shock",
     "sv",

@@ -167,6 +167,17 @@ class ModelStructure:
     Zx: dict[tuple[int, int], tuple[tuple[int, Expr], ...]] = field(default_factory=dict)
     #: S9 E4: state shocks that move only time-varying coefficients.
     coefficient_shocks: tuple[str, ...] = field(default_factory=tuple)
+    #: E8: correlated state-shock blocks, block name -> ordered members (the
+    #: covariance matrix's order); blocks in order of their first member's
+    #: position in ``state_shocks``. Empty for every pre-E8 model.
+    blocks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def block_of(self, shock: str) -> tuple[str, int] | None:
+        """``(block, index)`` of a block member (0-based), else ``None``."""
+        for b, members in self.blocks.items():
+            if shock in members:
+                return b, members.index(shock)
+        return None
 
     @property
     def n_state(self) -> int:
@@ -236,7 +247,7 @@ def _check_identifier(name: str, role: str) -> None:
         raise ModelStructureError(f"{role} name {name!r} must not end in '__' (reserved by Stan).")
     if name in GRAMMAR_RESERVED:
         raise ModelStructureError(f"{role} name {name!r} is the grammar's own function name; choose another.")
-    if role == "parameter" and name in RESERVED_NAMES:
+    if role in ("parameter", "shock block") and name in RESERVED_NAMES:
         raise ModelStructureError(
             f"{role} name {name!r} is reserved (a Stan keyword, or a name the generated program uses); choose another."
         )
@@ -287,11 +298,16 @@ def compile_structure(
     transition: list[str],
     parameters: list[str],
     shocks: dict[str, dict],
+    shock_blocks: dict[str, list[str]] | None = None,
 ) -> ModelStructure:
     """Derive the :class:`ModelStructure` (see module doc). ``shocks`` maps
-    shock name -> ``{"sd": <param>}`` or ``{"sv": True}``."""
+    shock name -> ``{"sd": <param>}``, ``{"sv": True}`` or (E8) ``{"block":
+    <block name>}``; ``shock_blocks`` maps block name -> its ordered member
+    shocks (E8)."""
+    shock_blocks = {k: list(v) for k, v in (shock_blocks or {}).items()}
     # --- names ---------------------------------------------------------
-    for role, names in (("observable", observables), ("exogenous series", exogenous), ("parameter", parameters), ("shock", list(shocks))):
+    for role, names in (("observable", observables), ("exogenous series", exogenous), ("parameter", parameters), ("shock", list(shocks)),
+                        ("shock block", list(shock_blocks))):
         for n in names:
             _check_identifier(n, role)
     if not observables:
@@ -304,13 +320,14 @@ def compile_structure(
     all_names: list[tuple[str, str]] = (
         [(n, "observable") for n in observables] + [(n, "exogenous series") for n in exogenous]
         + [(n, "state") for n in states] + [(n, "shock") for n in shocks] + [(n, "parameter") for n in parameters]
+        + [(n, "shock block") for n in shock_blocks]
     )
     seen: dict[str, str] = {}
     for n, role in all_names:
         if n in seen:
             raise ModelStructureError(
                 f"Name {n!r} is declared twice ({seen[n]} and {role}); observables, exogenous series, "
-                f"states, shocks and parameters must all have distinct names."
+                f"states, shocks, parameters and shock blocks must all have distinct names."
             )
         seen[n] = role
 
@@ -669,11 +686,56 @@ def compile_structure(
     # --- shock scales --------------------------------------------------
     scale_param: dict[str, str] = {}
     sv: list[str] = []
+    block_of: dict[str, str] = {}
     for sh, decl in shocks.items():
         if decl.get("sv"):
             sv.append(sh)
+        elif decl.get("block") is not None:
+            block_of[sh] = decl["block"]
         else:
             scale_param[sh] = decl["sd"]
+
+    # --- E8: correlated state-shock blocks -----------------------------
+    blocks: dict[str, tuple[str, ...]] = {}
+    if block_of or shock_blocks:
+        listed: dict[str, str] = {}
+        for b, members in shock_blocks.items():
+            if len(set(members)) != len(members):
+                raise ModelStructureError(f"Shock block {b!r} lists a shock twice: {members}.")
+            for sh in members:
+                if sh not in shocks:
+                    raise ModelStructureError(f"Shock block {b!r} lists {sh!r}, which is not a declared shock ({list(shocks)}).")
+                if sh in listed:
+                    raise ModelStructureError(f"Shock {sh!r} is listed in two shock blocks ({listed[sh]!r} and {b!r}); a shock is in at most one block.")
+                listed[sh] = b
+        for sh, b in block_of.items():
+            if b not in shock_blocks:
+                raise ModelStructureError(f"Shock {sh!r} declares block {b!r}, which is not a shock_blocks entry ({list(shock_blocks)}).")
+            if listed.get(sh) != b:
+                raise ModelStructureError(f"Shock {sh!r} declares block {b!r} but is not listed in shock_blocks[{b!r}].shocks.")
+        for sh, b in listed.items():
+            if block_of.get(sh) != b:
+                raise ModelStructureError(
+                    f"shock_blocks[{b!r}] lists {sh!r}, but shocks[{sh!r}] does not declare {{block: {b}}} (a block member "
+                    f"declares its block, not an sd or an SV block)."
+                )
+            if sh not in state_shocks:
+                raise ModelStructureError(
+                    f"Shock {sh!r} in block {b!r} is a measurement shock; a shock block holds STATE shocks only (correlated "
+                    f"measurement shocks -- a full R -- are not supported)."
+                )
+        # Blocks in the order their first member appears among the state shocks (deterministic from the equations).
+        first = {b: min(state_shocks.index(sh) for sh in members) for b, members in shock_blocks.items()}
+        for b in sorted(shock_blocks, key=lambda k: first[k]):
+            blocks[b] = tuple(shock_blocks[b])
+        generated = [f"sd_{sh}" for members in blocks.values() for sh in members]
+        generated += [f"corr_{m[a]}_{m[c]}" for m in blocks.values() for a in range(len(m)) for c in range(a + 1, len(m))]
+        clash = sorted(set(generated) & (set(parameters) | set(blocks)))
+        if clash:
+            raise ModelStructureError(
+                f"Name(s) {clash} are reserved for the shock blocks' reported sds/correlations (generated quantities "
+                f"sd_<shock>, corr_<shock>_<shock>); rename the parameter or block."
+            )
 
     # --- E3: shock-free rows keep the innovation covariance PD ---------
     free_rows = [i for i in range(len(observables)) if i not in {r for (r, _) in M}]
@@ -769,4 +831,5 @@ def compile_structure(
         canonical_transition=tuple(p.emit() for p in parsed_trans),
         Zx=Zx,
         coefficient_shocks=tuple(coefficient_shocks),
+        blocks=blocks,
     )

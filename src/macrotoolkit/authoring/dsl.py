@@ -46,6 +46,31 @@ def inv_gamma(df: float, mode: float) -> dict:
     return {"dist": "inv_gamma", "df": float(df), "mode": float(mode)}
 
 
+def inv_wishart(df: float, mode) -> dict:
+    """E8: an inverse-Wishart prior on a shock block's covariance matrix,
+    given as degrees of freedom and the MODE matrix -- a list of variances
+    (a diagonal mode) or a list of rows (a full symmetric positive-definite
+    mode). Stan ``inv_wishart(df, mode * (df + p + 1))``, the Del Negro et
+    al. package's convention (``specs/schema/authored.py::InvWishartPrior``)."""
+    if mode and isinstance(mode[0], (list, tuple)):
+        m = [[float(v) for v in row] for row in mode]
+    else:
+        m = [float(v) for v in mode]
+    return {"dist": "inv_wishart", "df": float(df), "mode": m}
+
+
+def shock_block(shocks: list[str], prior: dict) -> dict:
+    """E8: a block of STATE shocks with a full covariance under ``prior``
+    (:func:`inv_wishart`); the list order is the matrix order. Each member
+    is declared in ``shocks=`` as :func:`block`."""
+    return {"shocks": list(shocks), "prior": dict(prior)}
+
+
+def block(name: str) -> dict:
+    """E8: a shock that is a member of the shock block ``name``."""
+    return {"block": name}
+
+
 def beta(a: float, b: float) -> dict:
     return {"dist": "beta", "a": float(a), "b": float(b)}
 
@@ -103,6 +128,7 @@ class Model:
         exogenous: list[str] | None = None,
         forecast_rules: Mapping[str, dict] | None = None,
         missing_observables: list[str] | None = None,
+        shock_blocks: Mapping[str, dict] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -116,6 +142,8 @@ class Model:
         }
         if missing_observables:
             raw["missing_observables"] = list(missing_observables)  # E7
+        if shock_blocks:
+            raw["shock_blocks"] = {k: dict(v) for k, v in shock_blocks.items()}  # E8
         self.options = AuthoredOptions.model_validate(raw)
 
     def to_dict(self) -> dict:
@@ -139,6 +167,8 @@ class Model:
         lines.append("  state vector: " + ", ".join(f"{n}[{o}]" if o else n for n, o in st.state_labels))
         lines.append(f"  state shocks: {list(st.state_shocks)}   measurement shocks: {list(st.measurement_shocks)}")
         lines.append(f"  SV shocks: {list(st.sv_shocks)}")
+        if st.blocks:
+            lines.append("  correlated shock blocks: " + ", ".join(f"{b}({', '.join(m)})" for b, m in st.blocks.items()))
         fb = []
         for t in st.feedback_map:
             if t[0] == "const":

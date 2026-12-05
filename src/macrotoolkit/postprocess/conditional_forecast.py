@@ -143,6 +143,12 @@ def unconditional_and_irfs_for_run(run, horizon: int, *, seed: int | None = None
 
     run = _authored(run)
     c = run.compiled
+    if c.blocks:
+        raise ValueError(
+            f"authored model {c.name!r} has correlated state-shock blocks {list(c.blocks)}: conditional forecasts "
+            f"(Waggoner-Zha) need orthogonal structural shocks, and a block's members are correlated (their IRFs are "
+            f"one-sd impulses in each shock alone). Not supported (DECISIONS.md 2026-12-05, E8)."
+        )
     meta = c.meta
     shocks = tuple(meta.state_shocks) + tuple(meta.measurement_shocks)
     obs_seeds, exog_seeds = _terminal_seeds(c, run.series)

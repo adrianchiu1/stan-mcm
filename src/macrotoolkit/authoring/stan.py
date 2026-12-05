@@ -45,6 +45,11 @@ What the template receives, and how it mirrors
   other render is byte-identical to the pre-E7 text.
 - An ``inv_gamma`` scale prior (E7/IG) stamps ``target +=
   inv_gamma_lpdf(square(s) | alpha, beta) + log(2 * s)``.
+- ``blocks`` (E8): per correlated state-shock block a ``cov_matrix[p]``
+  parameter under ``<block> ~ inv_wishart(df, S)`` (``S = mode * (df + p +
+  1)``), its entries in ``Q`` as ``coef * <block>[a, b]`` terms
+  (``CompiledModel.q_terms``), and generated quantities ``sd_<shock>`` /
+  ``corr_<a>_<b>``. A model without blocks renders exactly as before.
 """
 from __future__ import annotations
 
@@ -65,9 +70,14 @@ def _var_text(compiled: CompiledModel, shock: str) -> str:
 
 
 def _q_entry_text(compiled: CompiledModel, terms) -> str:
+    from macrotoolkit.authoring.compile import _QBlockTerm
+
     parts = []
     for term in terms:
-        var = _var_text(compiled, term.shock)
+        if isinstance(term, _QBlockTerm):  # E8: coef * Sigma[a, b] (1-based)
+            var = f"{term.block}[{term.a + 1}, {term.b + 1}]"
+        else:
+            var = _var_text(compiled, term.shock)
         parts.append(var if term.coef == 1.0 else f"{_fmt_num(term.coef)} * {var}")
     return " + ".join(parts)
 
@@ -139,6 +149,24 @@ def _prior_stmt(name: str, entry: dict) -> str:
             f"target += inv_gamma_lpdf(square({name}) | {_fmt_num(a)}, {_fmt_num(b)}) + log(2 * {name});"
             f"  // IG(df={_fmt_num(entry['df'])}, mode={_fmt_num(entry['mode'])}) on the variance {name}^2"
         )
+    if dist == "inv_wishart":
+        # E8: IW_p(df, S) on the block's covariance matrix, S = mode * (df +
+        # p + 1) (specs/schema/authored.py::inv_wishart_scale) -- the density's
+        # mode is `mode`. The prior is on the declared cov_matrix: no Jacobian.
+        from specs.schema.authored import inv_wishart_scale
+
+        S = inv_wishart_scale(entry["df"], entry["mode"])
+        lit = "[" + ", ".join("[" + ", ".join(_fmt_num(v) for v in row) + "]" for row in S) + "]"
+        mode = entry["mode"]
+        mode_txt = (
+            "[" + ", ".join("[" + ", ".join(_fmt_num(v) for v in row) + "]" for row in mode) + "]"
+            if mode and isinstance(mode[0], (list, tuple))
+            else "diag[" + ", ".join(_fmt_num(v) for v in mode) + "]"
+        )
+        return (
+            f"{name} ~ inv_wishart({_fmt_num(entry['df'])}, {lit});"
+            f"  // IW(df={_fmt_num(entry['df'])}, mode={mode_txt}); scale = mode * (df + p + 1)"
+        )
     raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")  # pragma: no cover
 
 
@@ -166,6 +194,16 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
             }
         )
     q_entries = [(i + 1, j + 1, _q_entry_text(compiled, terms)) for (i, j), terms in sorted(compiled.q_terms.items())]
+    # E8: correlated state-shock blocks (empty list = the pre-E8 render, byte for byte).
+    blocks = []
+    for b, members in compiled.blocks.items():
+        p = len(members)
+        gq = [(f"sd_{members[a]}", f"sqrt({b}[{a + 1}, {a + 1}])") for a in range(p)]
+        gq += [
+            (f"corr_{members[a]}_{members[c]}", f"{b}[{a + 1}, {c + 1}] / sqrt({b}[{a + 1}, {a + 1}] * {b}[{c + 1}, {c + 1}])")
+            for a in range(p) for c in range(a + 1, p)
+        ]
+        blocks.append({"name": b, "p": p, "members": list(members), "prior": _prior_stmt(b, priors[b]), "gq": gq})
     r_entries = [(i + 1, k + 1, _r_entry_text(compiled, terms)) for (i, k), terms in sorted(compiled.r_terms.items())]
 
     return {
@@ -192,6 +230,7 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
         "no_state_shocks": not meta.state_shocks,
         # E7: the row-selection filter + obs_mask data (absent = the pre-E7 render, byte for byte).
         "missing": compiled.missing_on,
+        "blocks": blocks,
     }
 
 

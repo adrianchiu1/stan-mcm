@@ -140,8 +140,126 @@ def inv_gamma_alpha_beta(df: float, mode: float) -> tuple[float, float]:
 Prior = Annotated[Union[NormalPrior, HalfNormalPrior, BetaPrior, InvGammaPrior], Field(discriminator="dist")]
 
 #: Priors a constant-scale shock's ``sd`` parameter may carry: half_normal
-#: (the S7 default) or inv_gamma on its variance (E7/IG).
-SCALE_PRIORS = (HalfNormalPrior, InvGammaPrior)
+#: (the S7 default), inv_gamma on its variance (E7/IG), or (E8) a normal
+#: truncated at 0 -- ``{dist: normal, mu, sd, lower: 0}``, checked by
+#: :func:`is_truncated_normal_scale`.
+SCALE_PRIORS = (HalfNormalPrior, InvGammaPrior, NormalPrior)
+
+
+def is_truncated_normal_scale(prior) -> bool:
+    """E8: a normal prior usable on a shock's ``sd`` -- truncated at exactly
+    0 from below and nowhere above (lw_sv's centred trend-scale prior,
+    commit 9532a6f: ``real<lower=0> s; s ~ normal(mu, sd);``)."""
+    return isinstance(prior, NormalPrior) and prior.lower == 0.0 and prior.upper is None
+
+
+# ---------------------------------------------------------------------------
+# E8: the inverse-Wishart (df, mode) prior on a block's covariance matrix
+# ---------------------------------------------------------------------------
+
+
+def _cholesky(mat: list[list[float]]) -> list[list[float]] | None:
+    """Plain-Python Cholesky factor (lower), or ``None`` when ``mat`` is not
+    positive definite (the schema layer stays numpy-free)."""
+    p = len(mat)
+    L = [[0.0] * p for _ in range(p)]
+    for i in range(p):
+        for j in range(i + 1):
+            s = mat[i][j] - sum(L[i][k] * L[j][k] for k in range(j))
+            if i == j:
+                if not s > 0.0:
+                    return None
+                L[i][j] = s**0.5
+            else:
+                L[i][j] = s / L[j][j]
+    return L
+
+
+def inv_wishart_mode_matrix(mode) -> list[list[float]]:
+    """The mode as a p x p matrix (a vector is the diagonal)."""
+    if mode and not isinstance(mode[0], (list, tuple)):
+        p = len(mode)
+        return [[float(mode[i]) if i == j else 0.0 for j in range(p)] for i in range(p)]
+    return [[float(v) for v in row] for row in mode]
+
+
+def inv_wishart_scale(df: float, mode) -> list[list[float]]:
+    """The scale ``S`` of Stan's ``inv_wishart(df, S)`` for a covariance
+    prior given as (degrees of freedom, MODE matrix): ``S = mode * (df + p +
+    1)`` -- the Del Negro et al. package's "from mode to scale"
+    (``CovarianceDraw.m``), whose IW_p(df, S) density has its mode at
+    ``S / (df + p + 1) = mode``. Entry by entry ``m * (df + p + 1)`` in
+    float64; the Python sampler and the Stan stamp both use these numbers.
+    At p = 1 this is ``2 * beta`` of :func:`inv_gamma_alpha_beta`."""
+    M = inv_wishart_mode_matrix(mode)
+    c = float(df) + float(len(M)) + 1.0
+    return [[v * c for v in row] for row in M]
+
+
+class InvWishartPrior(BaseModel):
+    """``inv_wishart(df, mode)`` on the covariance matrix of a shock block
+    (E8, DECISIONS.md 2026-12-05): IW_p(df, S) with ``S = mode * (df + p +
+    1)`` (:func:`inv_wishart_scale`), so ``mode`` is exactly the density's
+    mode. ``mode`` is a length-p vector of positive variances (a diagonal
+    mode) or a symmetric positive-definite p x p matrix; ``df > p - 1``.
+    The p = 1 case is the ``inv_gamma(df, mode)`` prior on that variance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dist: Literal["inv_wishart"]
+    df: float = Field(gt=0)
+    mode: Union[list[float], list[list[float]]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "InvWishartPrior":
+        validate_inv_wishart(self.df, self.mode)
+        return self
+
+    @property
+    def p(self) -> int:
+        return len(self.mode)
+
+
+def validate_inv_wishart(df, mode, p: int | None = None, where: str = "inv_wishart prior") -> None:
+    """Shape / support rules for (df, mode); ``p`` (when given) is the block
+    size the mode must match."""
+    import math
+
+    if not isinstance(mode, (list, tuple)) or not mode:
+        raise ValueError(f"{where}: mode must be a non-empty list (a diagonal) or a list of rows (a matrix); got {mode!r}.")
+    is_matrix = isinstance(mode[0], (list, tuple))
+    if is_matrix:
+        q = len(mode)
+        if any(not isinstance(r, (list, tuple)) or len(r) != q for r in mode):
+            raise ValueError(f"{where}: a matrix mode must be square (a list of {q} rows of {q} numbers); got {mode!r}.")
+        M = [[float(v) for v in r] for r in mode]
+        if any(not math.isfinite(v) for r in M for v in r):
+            raise ValueError(f"{where}: mode entries must be finite; got {mode!r}.")
+        if any(M[i][j] != M[j][i] for i in range(q) for j in range(i)):
+            raise ValueError(f"{where}: a matrix mode must be exactly symmetric; got {mode!r}.")
+        if _cholesky(M) is None:
+            raise ValueError(f"{where}: the mode matrix must be positive definite; got {mode!r}.")
+    else:
+        q = len(mode)
+        if any(isinstance(v, (list, tuple)) for v in mode):
+            raise ValueError(f"{where}: mode mixes numbers and rows; got {mode!r}.")
+        if any(not (math.isfinite(float(v)) and float(v) > 0.0) for v in mode):
+            raise ValueError(f"{where}: a diagonal mode needs finite variances > 0; got {mode!r}.")
+    if p is not None and q != p:
+        raise ValueError(f"{where}: the mode is {q} x {q} but the block has {p} shocks.")
+    if not float(df) > q - 1:
+        raise ValueError(f"{where}: df must exceed p - 1 = {q - 1} (the inverse-Wishart's support); got df={df}.")
+
+
+class ShockBlock(BaseModel):
+    """E8: a block of STATE shocks with a full covariance matrix under a
+    joint inverse-Wishart prior. ``shocks`` fixes the matrix order; each
+    member is declared in ``model.options.shocks`` as ``{block: <name>}``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shocks: list[str] = Field(min_length=1)
+    prior: InvWishartPrior
 
 
 # ---------------------------------------------------------------------------
@@ -178,18 +296,33 @@ class SvSpec(BaseModel):
 
 
 class ShockSpec(BaseModel):
-    """Exactly one of ``sd`` (the name of a declared half_normal or
-    inv_gamma parameter carrying the constant scale) or ``sv``."""
+    """Exactly one of ``sd`` (the name of a declared half_normal, inv_gamma
+    or truncated-normal parameter carrying the constant scale), ``sv``, or
+    (E8) ``block`` (the name of a ``shock_blocks`` entry: the shock is a
+    member of a correlated block with a joint inverse-Wishart prior)."""
 
     model_config = ConfigDict(extra="forbid")
 
     sd: str | None = None
     sv: SvSpec | None = None
+    #: E8. ``None`` is OMITTED from the serialization (see
+    #: :meth:`_omit_no_block`), so every pre-E8 shock keeps its canonical form.
+    block: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_block(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("block") is None:
+            data.pop("block", None)
+        return data
 
     @model_validator(mode="after")
     def _one_of(self) -> "ShockSpec":
-        if (self.sd is None) == (self.sv is None):
-            raise ValueError("a shock declares exactly one of 'sd' (a half_normal parameter name) or 'sv' (an SV block).")
+        if sum(v is not None for v in (self.sd, self.sv, self.block)) != 1:
+            raise ValueError(
+                "a shock declares exactly one of 'sd' (a half_normal parameter name), 'sv' (an SV block) or "
+                "'block' (the name of a shock_blocks entry)."
+            )
         return self
 
 
@@ -287,6 +420,12 @@ class AuthoredOptions(BaseModel):
     #: a ``mean()`` of it) -- the regressor at a missing period would not
     #: exist -- and must not anchor an SV ``log_var_diff``.
     missing_observables: list[str] = Field(default_factory=list)
+    #: E8: blocks of STATE shocks with a full covariance matrix under a joint
+    #: inverse-Wishart (df, mode) prior (:class:`ShockBlock`). Empty (the
+    #: default) = every shock orthogonal, exactly as before; an empty mapping
+    #: is OMITTED from the serialization, so every pre-E8 spec keeps its
+    #: canonical form, rendered program and run id.
+    shock_blocks: dict[str, ShockBlock] = Field(default_factory=dict)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
 
@@ -295,6 +434,8 @@ class AuthoredOptions(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and not data.get("missing_observables"):
             data.pop("missing_observables", None)
+        if isinstance(data, dict) and not data.get("shock_blocks"):
+            data.pop("shock_blocks", None)
         return data
 
     @field_validator("name")
@@ -316,7 +457,9 @@ class AuthoredOptions(BaseModel):
                 measurement=list(self.equations.measurement),
                 transition=list(self.equations.transition),
                 parameters=list(self.parameters),
-                shocks={k: ({"sv": True} if v.sv is not None else {"sd": v.sd}) for k, v in self.shocks.items()},
+                shocks={k: ({"sv": True} if v.sv is not None else {"block": v.block} if v.block is not None else {"sd": v.sd})
+                        for k, v in self.shocks.items()},
+                shock_blocks={b: list(blk.shocks) for b, blk in self.shock_blocks.items()},
             )
         except (EquationSyntaxError, LinearityError, ModelStructureError) as exc:
             raise ValueError(f"model.options (authored model {self.name!r}): {exc}") from None
@@ -334,11 +477,15 @@ class AuthoredOptions(BaseModel):
                         f"model.options.shocks[{sh!r}].sd = {decl.sd!r} is not a declared parameter; declare it under "
                         f"parameters as {{dist: half_normal, sd: <scale>}} or {{dist: inv_gamma, df: <df>, mode: <variance mode>}}."
                     )
-                if not isinstance(prior, SCALE_PRIORS):
+                if not isinstance(prior, SCALE_PRIORS) or (isinstance(prior, NormalPrior) and not is_truncated_normal_scale(prior)):
                     raise ValueError(
                         f"model.options.shocks[{sh!r}].sd = {decl.sd!r} must be a half_normal parameter (a positive "
-                        f"scale) or an inv_gamma prior on its variance; got dist={prior.dist!r}."
+                        f"scale), an inv_gamma prior on its variance, or a normal truncated at 0 "
+                        f"({{dist: normal, mu, sd, lower: 0}}, no upper); got "
+                        f"{prior.model_dump(exclude_none=True)!r}."
                     )
+            elif decl.block is not None:
+                continue  # E8: the block's joint prior (checked below)
             else:
                 anchor = decl.sv.mu_h0
                 if isinstance(anchor, LogVarDiffAnchor) and anchor.series not in self.observables:
@@ -352,6 +499,9 @@ class AuthoredOptions(BaseModel):
                     f"model.options.parameters[{name!r}]: an inv_gamma prior is a prior on a shock VARIANCE and may only "
                     f"be declared on a parameter used as some shock's 'sd' (its square is the variance); {name!r} is not."
                 )
+        # E8: each block's inverse-Wishart mode matches the block size.
+        for b, blk in self.shock_blocks.items():
+            validate_inv_wishart(blk.prior.df, blk.prior.mode, p=len(blk.shocks), where=f"model.options.shock_blocks[{b!r}].prior")
         # E7: missing observables -- observables only, not fed back as regressors, not SV anchors.
         if len(set(self.missing_observables)) != len(self.missing_observables):
             raise ValueError(f"model.options.missing_observables lists a name twice: {self.missing_observables}.")
@@ -429,6 +579,10 @@ class AuthoredOptions(BaseModel):
             if decl.sv is not None:
                 table[f"sigma_h_{sh}"] = decl.sv.sigma_h.model_dump()
                 table[f"mu_h0_{sh}"] = {"dist": "normal", "sd": decl.sv.h0_sd}
+        # E8: one entry per shock block, {dist: inv_wishart, df, mode}; df and
+        # mode are overridable fields (re-validated by CompiledModel.resolve_priors).
+        for b, blk in self.shock_blocks.items():
+            table[b] = blk.prior.model_dump()
         return table
 
     def bounds(self) -> dict[str, tuple[float | None, float | None]]:

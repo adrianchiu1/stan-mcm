@@ -108,6 +108,9 @@ parameters {
 {% for p in params %}
   {{ p.decl }}
 {% endfor %}
+{% for blk in blocks %}
+  cov_matrix[{{ blk.p }}] {{ blk.name }};   // E8: covariance of the correlated state shocks ({{ blk.members | join(', ') }})
+{% endfor %}
 {% for b in sv_blocks %}
   real<lower=0> sigma_h_{{ b.shock }};   // log-variance RW scale, shock {{ b.shock }}
   real h0_{{ b.shock }}_raw;             // non-centered: h_0 = mu_h0 + sd * raw
@@ -201,6 +204,9 @@ model {
 {% for p in params %}
   {{ p.prior }}
 {% endfor %}
+{% for blk in blocks %}
+  {{ blk.prior }}
+{% endfor %}
 {% for b in sv_blocks %}
   {{ b.sigma_h_prior }}
   h0_{{ b.shock }}_raw ~ std_normal();   // h_0 ~ N(mu_h0, sd^2), non-centered
@@ -209,4 +215,15 @@ model {
 
   // Marginal likelihood via the Kalman filter (the transformed parameter).
   target += kf_loglik;
+}{% if blocks %}
+
+
+generated quantities {
+  // E8: each shock block's sds and correlations (scalars for the report).
+{% for blk in blocks %}
+{% for nm, expr in blk.gq %}
+  real {{ nm }} = {{ expr }};
+{% endfor %}
+{% endfor %}
 }
+{% endif %}

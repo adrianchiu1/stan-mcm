@@ -63,7 +63,7 @@ resolved values, seeded from real data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Protocol
+from typing import Mapping, Protocol, Sequence
 
 import numpy as np
 
@@ -367,15 +367,31 @@ class RandomWalkLogVarianceStateNoise:
         sv_h_last: Mapping[str, float],
         sv_sigma_h: Mapping[str, float],
         constant_sds: Mapping[str, float] | None = None,
+        blocks: Sequence[tuple[Sequence[str], np.ndarray]] = (),
     ) -> None:
         constant_sds = dict(constant_sds or {})
-        unknown = set(sv_h_last) | set(sv_sigma_h) | set(constant_sds)
+        # E8: correlated blocks ``(members, covariance)``: drawn jointly as
+        # chol(Sigma) @ z (z ~ N(0, I_p)) when the FIRST member is reached in
+        # ``meta.state_shocks`` order. Empty (the default) = the pre-E8 draw.
+        self._block_of: dict[str, int] = {}
+        self._blocks = []
+        for k, (members, cov) in enumerate(blocks):
+            members = tuple(members)
+            cov = np.asarray(cov, dtype=np.float64)
+            if cov.shape != (len(members), len(members)):
+                raise ValueError(f"block {members}: covariance shape {cov.shape} does not match {len(members)} members.")
+            self._blocks.append((members, np.linalg.cholesky(cov)))
+            for s in members:
+                if s in self._block_of:
+                    raise ValueError(f"state shock {s!r} is in two blocks.")
+                self._block_of[s] = k
+        unknown = set(sv_h_last) | set(sv_sigma_h) | set(constant_sds) | set(self._block_of)
         unknown -= set(meta.state_shocks)
         if unknown:
             raise ValueError(f"Unknown state shock(s) {sorted(unknown)}; declared: {list(meta.state_shocks)}.")
         if set(sv_h_last) != set(sv_sigma_h):
             raise ValueError("sv_h_last and sv_sigma_h must name the same SV state shocks.")
-        missing = [s for s in meta.state_shocks if s not in sv_h_last and s not in constant_sds]
+        missing = [s for s in meta.state_shocks if s not in sv_h_last and s not in constant_sds and s not in self._block_of]
         if missing:
             raise ValueError(f"State shock(s) {missing} have neither an SV path nor a constant sd.")
         self._shocks = tuple(meta.state_shocks)
@@ -387,7 +403,17 @@ class RandomWalkLogVarianceStateNoise:
 
     def step(self, rng: np.random.Generator) -> np.ndarray:
         w = np.zeros(self._n)
+        done: set[int] = set()
         for s in self._shocks:
+            k = self._block_of.get(s)
+            if k is not None:  # E8: the whole block at its first member
+                if k not in done:
+                    done.add(k)
+                    members, chol = self._blocks[k]
+                    eps = chol @ rng.standard_normal(len(members))
+                    for m, e in zip(members, eps):
+                        w += self._b[m] * e
+                continue
             if s in self._h:
                 self._h[s] = self._h[s] + self._sigma_h[s] * rng.standard_normal()
                 sd = float(np.exp(self._h[s] / 2.0))  # h is log-VARIANCE

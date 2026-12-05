@@ -188,6 +188,31 @@ def _ranked(compiled: CompiledModel, anchors: Mapping[str, float], priors: Mappi
             return mu + sd * np.asarray(fit.stan_variable(raw))
 
         out.append((f"h0_{s}", extract))
+    # E8: per correlated block, every covariance entry (upper triangle) and
+    # every correlation -- the truth comes from the flat keys / block_truth_extras.
+    for b, members in compiled.blocks.items():
+        p = len(members)
+        for i in range(p):
+            for j in range(i, p):
+                def extract_entry(fit, b=b, i=i, j=j):
+                    return np.asarray(fit.stan_variable(b))[:, i, j]
+
+                out.append((f"{b}[{i + 1},{j + 1}]", extract_entry))
+        for i in range(p):
+            for j in range(i + 1, p):
+                out.append(f"corr_{members[i]}_{members[j]}")
+    return out
+
+
+def block_truth_extras(compiled: CompiledModel, params: Mapping[str, float]) -> dict[str, float]:
+    """E8: the correlations ``corr_<a>_<b>`` of every block at a parameter
+    point (the generated quantities the template reports), for scoring."""
+    out: dict[str, float] = {}
+    for b, members in compiled.blocks.items():
+        S = compiled.block_matrix(params, b)
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                out[f"corr_{members[i]}_{members[j]}"] = float(S[i, j] / np.sqrt(S[i, i] * S[j, j]))
     return out
 
 
@@ -201,7 +226,9 @@ def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float
     P00 = np.asarray(P00, dtype=np.float64)
 
     def draw_prior(rng: np.random.Generator) -> dict:
-        return compiled.sample_prior_params(priors, rng, anchors)
+        params = compiled.sample_prior_params(priors, rng, anchors)
+        params.update(block_truth_extras(compiled, params))  # E8: empty without blocks
+        return params
 
     def simulate(params: dict, rng: np.random.Generator):
         return simulate_dataset(compiled, params, rng, T, xi00=xi00, P00=P00, exog_paths=exog_paths)

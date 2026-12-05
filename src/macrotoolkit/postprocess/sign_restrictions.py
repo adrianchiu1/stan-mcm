@@ -200,6 +200,13 @@ def irf_array_from_draws(irf_draws, shocks: Sequence[str] | None = None, targets
     (default: the observables). For a recursive VAR with all measurement
     shocks this is the Cholesky IRF array."""
     shocks = tuple(shocks) if shocks is not None else tuple(irf_draws.shocks)
+    correlated = sorted(set(shocks) & set(getattr(irf_draws, "correlated_shocks", ())))
+    if correlated:
+        raise ValueError(
+            f"shocks {correlated} are members of a correlated state-shock block (E8): their IRFs are one-sd impulses "
+            f"in each shock alone, not orthogonal structural IRFs, so rotating them (sign restrictions) or combining "
+            f"them (conditional forecasts) is not meaningful. Select orthogonal shocks only."
+        )
     targets = tuple(targets) if targets is not None else tuple(t for t in irf_draws.targets if t not in getattr(irf_draws, "state_targets", ()))
     first = irf_draws.responses[shocks[0]][targets[0]]
     n, H = first.shape

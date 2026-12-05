@@ -52,6 +52,8 @@ def stan_inits_and_h(compiled: CompiledModel, params: dict, priors: dict, anchor
     from macrotoolkit.smoother import sv_rw_noncentered
 
     inits = {name: float(params[name]) for name in compiled.param_names}
+    for b in compiled.blocks:  # E8: a block's covariance matrix from its flat keys
+        inits[b] = compiled.block_matrix(params, b)
     h: dict[str, np.ndarray] = {}
     for s in compiled.sv_shocks:
         sd = float(priors[f"mu_h0_{s}"]["sd"])
