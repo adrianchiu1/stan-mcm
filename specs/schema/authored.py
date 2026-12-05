@@ -26,7 +26,10 @@ optional drift (E1); no transition equation at all (a pure regression /
 VAR, E0); non-centered random-walk log-variance SV on any shock; explicit
 initial conditions; priors from the menu the existing templates stamp
 (normal with optional truncation bounds, half_normal, beta; and, since
-E7/IG, inv_gamma(df, mode) on a shock's VARIANCE).
+E7/IG, inv_gamma(df, mode) on a shock's VARIANCE; since E8, a normal
+truncated at 0 on a shock's sd). Since E8 a block of STATE shocks may
+share a full covariance matrix (``shock_blocks``) under a joint
+inverse-Wishart (df, mode) prior; shocks are otherwise orthogonal.
 A STATE multiplied by a lagged observable, a ``mean()`` of one
 observable or an exogenous series (S9 E4: a time-varying coefficient,
 compiled to a data-dependent loading ``Z_t``) is allowed in a measurement

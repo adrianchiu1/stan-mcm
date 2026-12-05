@@ -232,9 +232,33 @@ runs through the same Kalman filter with `n = 0`). The scope stays
 linear-Gaussian state-space models with iid Gaussian shocks, optional
 random-walk log-variance SV on any shock, explicit initial conditions and
 the templates' prior menu; nonlinearities beyond the one bilinear shape
-below, correlated/shared shocks, regime switching, missing data, mixed
-frequency, time-varying transitions and exact-diffuse initialization are
+below, shared shocks (one shock in both a state and a measurement equation),
+regime switching, mixed frequency, time-varying transitions and exact-diffuse initialization are
 rejected at spec-parse time with a message naming the limitation.
+
+**Correlated state shocks and their priors (E7/E8).** Shocks are
+orthogonal by default. A block of STATE shocks may instead share a full
+covariance matrix under a joint inverse-Wishart prior given as (df, mode),
+the Del Negro et al. world-real-rate package's convention (`S = mode *
+(df + p + 1)`, so `mode` is the density's mode; a vector mode is a
+diagonal):
+
+```yaml
+shocks: {eta1: {block: Sig_tr}, eta2: {block: Sig_tr}, e1: {sd: s1}, e2: {sd: s2}}
+shock_blocks:
+  Sig_tr: {shocks: [eta1, eta2], prior: {dist: inv_wishart, df: 8, mode: [[0.04, 0.02], [0.02, 0.04]]}}
+```
+
+(`au.block("Sig_tr")`, `au.shock_block([...], au.inv_wishart(df, mode))`,
+`au.Model(..., shock_blocks=...)`). The run reports `sd_<shock>` and
+`corr_<a>_<b>`; IRFs of a block member are one-sd impulses in that shock
+alone, and conditional forecasts / sign-restriction rotations refuse
+correlated shocks. A shock outside a block takes a per-scale prior on its
+`sd` parameter: `half_normal(sd)`, `inv_gamma(df, mode)` on its variance,
+or a normal truncated at zero, `{dist: normal, mu, sd, lower: 0}`.
+`missing_observables: [...]` (E7) lets listed observables have gaps (the
+row-selection Kalman filter). DECISIONS.md 2026-12-05 has the designs and
+gates.
 
 **Time-varying parameters (S9, E4).** A measurement equation may multiply
 a STATE by a lagged observable, a `mean()` of one observable, or an

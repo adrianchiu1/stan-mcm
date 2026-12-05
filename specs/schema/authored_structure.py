@@ -64,6 +64,11 @@ S9 extension (plans/S9-plan.md, E4 -- time-varying coefficients):
   coefficients (``coefficient_shocks``): it has no additive observable
   bar and no impulse response from rest.
 
+E8 extension (DECISIONS.md 2026-12-05): a block of STATE shocks declared
+``{block: <name>}`` and listed in ``shock_blocks[<name>]`` shares a full
+covariance matrix (``ModelStructure.blocks``, member order = matrix order);
+measurement shocks and SV shocks cannot be block members.
+
 Everything here is a plain dataclass of plain values (labels as tuples,
 matrix entries as :class:`specs.schema.equations.Expr` trees keyed by
 index) so the numpy-side compiler (``macrotoolkit.authoring.compile``)
