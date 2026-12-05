@@ -17,6 +17,11 @@ fixed-interval smoother (gate G5a), and the Durbin-Koopman *simulation*
 smoother of spec §2.4 (Python-only -- no `stan/` mirror; validated by
 tests/test_smoother_sim.py instead of a G1-style Stan comparison).
 
+E7 (missing observations, DECISIONS.md 2026-12-05): every filter entry
+point takes an optional ``mask`` -- ``None`` keeps the complete-data code
+path bit for bit; a (T, m) observed mask runs the row-selection kernel
+``_kf_core_missing``, the mirror of ``stan/functions/kalman_loglik_tv_missing.stan``.
+
 Four layers, the first three mirroring the Stan side exactly:
 
 1. ``build_lw_matrices``      <-> ``stan/functions/ssm_matrices_lw.stan``

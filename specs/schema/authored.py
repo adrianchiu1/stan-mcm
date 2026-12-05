@@ -336,8 +336,8 @@ class AuthoredOptions(BaseModel):
                     )
                 if not isinstance(prior, SCALE_PRIORS):
                     raise ValueError(
-                        f"model.options.shocks[{sh!r}].sd = {decl.sd!r} must be a half_normal or inv_gamma parameter (a "
-                        f"positive scale); got dist={prior.dist!r}."
+                        f"model.options.shocks[{sh!r}].sd = {decl.sd!r} must be a half_normal parameter (a positive "
+                        f"scale) or an inv_gamma prior on its variance; got dist={prior.dist!r}."
                     )
             else:
                 anchor = decl.sv.mu_h0
