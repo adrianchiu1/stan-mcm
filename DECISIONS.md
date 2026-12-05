@@ -3,6 +3,52 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E8 gate results (run after the two entries below were
+  recorded; nothing in the pre-registered designs changed after a run).**
+  Identity: every committed example spec renders, serializes and hashes
+  to its pinned run id (`pre_e7_example_identities.json`, all pass; the
+  S7 family-hash pin passes). A first template edit had changed every
+  authored render by one trailing newline (Jinja strips only the
+  template's final newline, and the new `{% endif %}` became the last
+  line); caught by the pins before any commit and fixed by opening the
+  `{% if blocks %}` on the closing-brace line. G1 with a correlated block
+  (pre-registered): PASS, max |Stan - Python| 2.3e-13 (model a,
+  complete), 1.1e-13 (a, masked), 1.1e-13 (b, complete), 8.5e-14 (b,
+  masked), 100 points, |loglik| 165..895. Prior checks: all PASS -- the
+  analytic mode and p = 1 identities; Stan's 1x1 `inv_wishart_lpdf`
+  minus `inv_gamma_lpdf` at most 3.6e-14; the Python sampler (marginal
+  IG quantiles + KS, Wishart moments, correlation KS) at A-D; the stamped
+  Stan statement at A-D (ESS 6,470-26,418; e.g. case C corr median 0.389
+  sampled vs 0.386 reference; case A KDE mode 0.2487 vs 0.25, 0.006 IQR);
+  truncated normal on both sides at (0.114, 0.02) and (0.1, 0.2).
+  Recovery (20 datasets): PASS, pooled coverage 0.908 (s1 0.90, s2 0.85,
+  Sig_tr[1,1] 0.85, Sig_tr[1,2] 0.90, Sig_tr[2,2] 0.95, corr 1.00), bias
+  |t| max 0.85, 0 divergences, true-state band coverage 0.896. SBC (100
+  replications): PASS, chi^2 p 0.911 (s1), 0.035 (s2), 0.851
+  (Sig_tr[1,1]), 0.554 (Sig_tr[1,2]), 0.740 (Sig_tr[2,2]), 0.834 (corr), 0
+  divergences. The end-to-end fit smoke (mirror check, report with
+  sd_/corr_ rows, IRFs, HD identity 1e-8, fan, refusals) passes.
+  **Added check FAILED (not pre-registered; the addendum's item 3):** G1
+  on the TVP-VAR drift block with SV: 24 of 25 points agree to <= 3.6e-11
+  (relative <= 1.5e-15), one point misses: |loglik| 1.22e4, |Stan -
+  Python| 1.84e-7 (relative 1.5e-11; the production mirror's own rule,
+  max(1e-8, 1e-11 |ll|) = 1.22e-7, would also fail it). Diagnosis: the
+  point is ill-conditioned, not mis-assembled -- the PYTHON loglik alone
+  moves 1.4e-8 when R is scaled by (1 + 1e-15) there, against <= 1.6e-11
+  at the other 24 points; the block itself is well conditioned (cond
+  Sigma 93) and the same block assembly agrees to 1e-13 in the
+  pre-registered G1. A prior draw of a 6-coefficient random-walk TVP-VAR
+  can drive the coefficients far from the data, and the KF then works
+  with near-cancelling innovations (the S6/S9 lesson behind the
+  stationary-prior-point filter). The test is kept with its 1e-8 gate and
+  marked `xfail(strict=False)` with this reason, so the suite stays
+  legible; no tolerance was changed. Options for the owner: (a) accept the
+  rtol-style rule with a conditioning-aware bound (e.g. gate = 1e-8 + 100
+  x the measured 1-ulp sensitivity of the Python loglik at the point); (b)
+  draw G1 points from a stationary/bounded-coefficient filter, as the HD
+  gate does; (c) keep 1e-8 absolute and treat the point as a known
+  float64 limit.
+
 - **2026-12-05 — E8 addendum: Primiceri's (df, scale) form and the
   TVP-VAR drift block (owner's added requirement of 5 December 2026,
   relayed by the coordinator; recorded before its Stan runs).** The

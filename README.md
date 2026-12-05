@@ -249,7 +249,8 @@ shock_blocks:
   Sig_tr: {shocks: [eta1, eta2], prior: {dist: inv_wishart, df: 8, mode: [[0.04, 0.02], [0.02, 0.04]]}}
 ```
 
-(`au.block("Sig_tr")`, `au.shock_block([...], au.inv_wishart(df, mode))`,
+(or Primiceri's form `{dist: inv_wishart, df, scale}` with S as given, mode
+S / (df + p + 1); `au.block("Sig_tr")`, `au.shock_block([...], au.inv_wishart(df, mode))`,
 `au.Model(..., shock_blocks=...)`). The run reports `sd_<shock>` and
 `corr_<a>_<b>`; IRFs of a block member are one-sd impulses in that shock
 alone, and conditional forecasts / sign-restriction rotations refuse
