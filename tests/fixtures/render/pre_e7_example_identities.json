@@ -1,0 +1,107 @@
+{
+ "examples/ea_lw_sv/spec.yaml": {
+  "est": "65abfa0fe58c7d5a98c267e8752e06d319825010944f0b0cee018d1299c7e0c5",
+  "run_id": "96a939c61a09",
+  "stan": "3faef5b5ff201a82205c3eae56482793a471d4cdeaba59c8dd10cada2d38adab"
+ },
+ "examples/ea_lw_sv/spec_full_vintage.yaml": {
+  "est": "6ba32362b53b16dfbf53b7b088b14f00227e2a59de0dcc266ba8f9b5d1d3d193",
+  "run_id": "92c4516d0cc9",
+  "stan": "3faef5b5ff201a82205c3eae56482793a471d4cdeaba59c8dd10cada2d38adab"
+ },
+ "examples/handbook/ch1_ar2/spec.yaml": {
+  "est": "bc7a7d8fb051acce26aadf52cece33cbf5526c3ba8582abcd34f291ca7d648c5",
+  "run_id": "3daed38410ce",
+  "stan": "87af22021285579d63a6edb766f18c58d37a857da9ddda81d6dd87b37f6c9db0"
+ },
+ "examples/handbook/ch1_ar2_ar1err/spec.yaml": {
+  "est": "1b329b1eb76f0f43426a526861320e8fe9febace286285c044363d75c08a860f",
+  "run_id": "ecbc32188034",
+  "stan": "b3d5620ca60878374dae1439819c443edfec7669719b2b2a228d1e714820ca01"
+ },
+ "examples/handbook/ch2_bivar_minnesota/spec.yaml": {
+  "est": "f90b8b11193199afee09ee8bdd16795e987fce833d9057f5a3580aa1d3133cb4",
+  "run_id": "a620305f7c6e",
+  "stan": "984a19bd61b704c87309d40a794b354b6a7f6f299351ad8d6eff7661a70f4615"
+ },
+ "examples/handbook/ch2_conditional/spec.yaml": {
+  "est": "b96177321790399252843b6e05ca9ea1d79b973cc42014df754b8bdcffcf4705",
+  "run_id": "d92813ddfb30",
+  "stan": "41ab085ef858ef4443551fdbbbcb66ff616b472f67214a57041a9e5d6b3dedd8"
+ },
+ "examples/handbook/ch2_signs_11var/spec.yaml": {
+  "est": "e9672b6fd1efebb5db70ef4d7a65535704ce544ddcc60964bb05a7266a1e1a0c",
+  "run_id": "b08bf4158672",
+  "stan": "f92758f60c44ea8600be9dccbb24771325d97789b4681669fc43994692e8db8b"
+ },
+ "examples/handbook/ch2_steady_state/spec.yaml": {
+  "est": "783720ad45e3be13f59a61535b356c53895b7a7edbc9652892a37f0ea08bd4f3",
+  "run_id": "fc2f0c3c4319",
+  "stan": "5bc8b73770aadad27f19817ec161796db13ea51d3889d2929a8d16c19d174ed8"
+ },
+ "examples/handbook/ch2_var4_monthly_cholesky/spec.yaml": {
+  "est": "951070aaa2cd80c958f4959a60e1e9c4afc7246bcebe79ef418c18bdee6ae835",
+  "run_id": "7247575d7872",
+  "stan": "e78c08b972a0c486f347ef85725ae08f435ebbd239e927f3ed6f5fa408fb1132"
+ },
+ "examples/handbook/ch3_dfm_uk_panel/spec.yaml": {
+  "est": "11e21f0768489f77244038294dec97715125fb4048b3c084ce98db4d69c57183",
+  "run_id": "9b7e60081064",
+  "stan": "8277eeb8080bdbeeb6917fc454b3e693d6b2475b5c60ac008fd1b8766908b36c"
+ },
+ "examples/handbook/ch3_tvp_regression/spec.yaml": {
+  "est": "2f1afd87b2121038f23243494ea034ce7950f251ace3e478c7c533ff82b79c4f",
+  "run_id": "f48f15521246",
+  "stan": "53cebd924fffd4697a8f9e67fff917be04f69806c9e59438c9fdb2eea102be38"
+ },
+ "examples/handbook/ch3_tvp_var/spec.yaml": {
+  "est": "3547a889fde06dd6b91342987e0e9e2248b6778281032210942c85d6ece3447d",
+  "run_id": "2ee4bc9e9b98",
+  "stan": "8fd59977b73235b4bf6ded8bf6d26c0c29ffe631c52d28cd7426692cbdde7008"
+ },
+ "examples/handbook/ch3_uc_trend_cycle/spec.yaml": {
+  "est": "7c3716d40c6bce2ffb8e0660023dc6280ca84237f86fed07d66b72e68a8fe470",
+  "run_id": "32ff691ff037",
+  "stan": "700356bed6dd705bc72f4d82ea4928a1cbe7211dfb674b803d496fbdc16a22ed"
+ },
+ "examples/handbook/ch5_tvp_ar1_sv/spec.yaml": {
+  "est": "7646310a7ef3638e0355e39956fc4f7544f914b10895b9b9a57ed1cd9aefd405",
+  "run_id": "56e3014fa57a",
+  "stan": "958967d509420420e70c456b3349d2371d233126930aa695edaf14b29aa38c5f"
+ },
+ "examples/toy/spec.yaml": {
+  "est": "044d71faff9bda7f0d7f578301b4fc6a4253afa29369555166f8f2979fa6c0dd",
+  "run_id": "12e2c5b91750",
+  "stan": "83ef8ac18ed3bcc645f0c6b1809f59b90c1f51744200d0fdc2c921d27e81e974"
+ },
+ "examples/us_lw_sv/spec.yaml": {
+  "est": "1df4471ff847cdc7cd9050b79abde205a79434908af9dff1f64a696534d26a5e",
+  "run_id": "5b6e46d54c88",
+  "stan": "3faef5b5ff201a82205c3eae56482793a471d4cdeaba59c8dd10cada2d38adab"
+ },
+ "examples/us_lw_sv/spec_full_vintage.yaml": {
+  "est": "f2c596122cc3bdd27a00baf7642a50df647f77f033d219652cc3e943017ba423",
+  "run_id": "39e70ef8cf85",
+  "stan": "3faef5b5ff201a82205c3eae56482793a471d4cdeaba59c8dd10cada2d38adab"
+ },
+ "examples/us_lw_sv/spec_sv.yaml": {
+  "est": "fe0d3008600f6f2a4af8a7f8742cac105496ff52a6433a6c91f8f20345319094",
+  "run_id": "08e472b94cda",
+  "stan": "e9bf893a98003f9f8a808444014fab1bcfbdb82a0efc5c7ca492d3ae964b5891"
+ },
+ "examples/us_lw_sv/spec_sv_full_vintage.yaml": {
+  "est": "d2d36ca06f8f06d818cebda149007c8d105e6ce7aea618de0b85235e0dfc4709",
+  "run_id": "cd4a876dd00e",
+  "stan": "e9bf893a98003f9f8a808444014fab1bcfbdb82a0efc5c7ca492d3ae964b5891"
+ },
+ "examples/us_ucsv/spec.yaml": {
+  "est": "0eb7057d61c263b0045874d68d807c557be6d65bb30f65b22018bfb9003f4465",
+  "run_id": "6f4d5d043436",
+  "stan": "38802552109d635469bb5c73ff0d3e6809a387fbe8b54f36e067345741efbc34"
+ },
+ "examples/us_ucsv/spec_full_vintage.yaml": {
+  "est": "a7729b52a3d0ff8d85818afcc5faae7e1ad91e4c5283e1fc551865428f06b90a",
+  "run_id": "bd55f3a3f061",
+  "stan": "38802552109d635469bb5c73ff0d3e6809a387fbe8b54f36e067345741efbc34"
+ }
+}

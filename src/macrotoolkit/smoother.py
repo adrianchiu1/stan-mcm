@@ -353,6 +353,145 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
     return loglik, xi_pred, P_pred, xi_filt, P_filt
 
 
+@njit(cache=True)
+def _kf_core_missing(yobs, obs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cover -- numba
+    """The ROW-SELECTION filter for missing observations (E7) -- mirror of
+    ``kalman_loglik_missing`` in ``stan/functions/kalman_loglik_tv_missing.stan``.
+
+    ``obs`` is the (T, m) observed mask (1 = observed, 0 = missing); the
+    value of ``yobs`` at a masked entry is never read. At each t the
+    prediction step is the complete filter's; the update uses only the
+    observed rows ``idx`` of ``yobs_t``, ``A' x_t``, ``Z_t`` and the
+    observed block ``R_t[idx, idx]`` (Durbin & Koopman 2012, section 4.10:
+    a missing row is dropped from the measurement equation at that t). A
+    period with NO observed row is a pure prediction step:
+    ``xi_{t|t} = xi_{t|t-1}``, ``P_{t|t} = P_{t|t-1}``, no likelihood
+    contribution. Same operation order as the complete core restricted
+    to the selected rows, so a mask of all ones performs the complete
+    core's arithmetic (pinned by tests/test_e7_missing.py)."""
+    T = yobs.shape[0]
+    m = yobs.shape[1]
+    n = F.shape[0]
+
+    xi_pred = np.zeros((T, n))
+    P_pred = np.zeros((T, n, n))
+    xi_filt = np.zeros((T, n))
+    P_filt = np.zeros((T, n, n))
+
+    xi_tt = xi00.copy()
+    P_tt = P00.copy()
+    loglik = 0.0
+
+    for t in range(T):
+        xi_tp = F @ xi_tt
+        P_tp = F @ P_tt @ F.T + Q[t]
+        P_tp = 0.5 * (P_tp + P_tp.T)
+
+        mt = 0
+        for i in range(m):
+            if obs[t, i] != 0:
+                mt += 1
+        if mt == 0:
+            # Fully missing period: a pure prediction step.
+            xi_tt = xi_tp
+            P_tt = P_tp.copy()
+        else:
+            idx = np.empty(mt, np.int64)
+            j = 0
+            for i in range(m):
+                if obs[t, i] != 0:
+                    idx[j] = i
+                    j += 1
+            Zt = np.empty((mt, n))
+            Rt = np.empty((mt, mt))
+            yt = np.empty(mt)
+            axt = np.empty(mt)
+            ax = A.T @ x[t]
+            for a in range(mt):
+                yt[a] = yobs[t, idx[a]]
+                axt[a] = ax[idx[a]]
+                for b in range(n):
+                    Zt[a, b] = Z[t][idx[a], b]
+                for b in range(mt):
+                    Rt[a, b] = R[t][idx[a], idx[b]]
+            err = yt - axt - Zt @ xi_tp
+            S = Zt @ P_tp @ Zt.T + Rt
+            S = 0.5 * (S + S.T)
+            L = np.linalg.cholesky(S)
+
+            logdet = 0.0
+            for i in range(mt):
+                logdet += np.log(L[i, i])
+            logdet *= 2.0
+            u = np.linalg.solve(L, err)
+            quad = u @ u
+            loglik += -0.5 * (mt * LOG_2PI + logdet + quad)
+
+            ZP = Zt @ P_tp
+            K = np.linalg.solve(L.T, np.linalg.solve(L, ZP)).T
+            xi_tt = xi_tp + K @ err
+            P_tt = P_tp - K @ ZP
+            P_tt = 0.5 * (P_tt + P_tt.T)
+
+        if want_states:
+            xi_pred[t] = xi_tp
+            P_pred[t] = P_tp
+            xi_filt[t] = xi_tt
+            P_filt[t] = P_tt
+
+    return loglik, xi_pred, P_pred, xi_filt, P_filt
+
+
+def as_obs_mask(mask, yobs: np.ndarray) -> np.ndarray | None:
+    """Normalize an observed-mask argument (E7): ``None`` stays ``None``
+    (the complete-data filter -- every pre-E7 call site is bit-identical);
+    otherwise a (T, m) array, truthy = observed, returned as contiguous
+    int8. ``mask="nan"`` derives it from ``yobs`` (finite = observed), a
+    convenience for callers holding NaN-coded data; the filter itself never
+    reads a masked value."""
+    if mask is None:
+        return None
+    yobs = np.asarray(yobs)
+    if isinstance(mask, str):
+        if mask != "nan":
+            raise ValueError(f"mask must be None, 'nan' or a (T, m) array; got {mask!r}.")
+        return np.ascontiguousarray(np.isfinite(yobs).astype(np.int8))
+    mask = np.asarray(mask)
+    if mask.shape != yobs.shape:
+        raise ValueError(f"observed mask has shape {mask.shape}; yobs has shape {yobs.shape}.")
+    return np.ascontiguousarray((mask != 0).astype(np.int8))
+
+
+def zero_masked(yobs: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """``yobs`` with every masked entry set to 0.0. The filter never reads
+    a masked value; zeroing keeps NaN out of the numba kernels and out of
+    Stan's data block (the E7 data convention: values arrive finite, the
+    mask says which ones exist)."""
+    out = np.array(yobs, dtype=np.float64, copy=True)
+    out[np.asarray(mask) == 0] = 0.0
+    return np.ascontiguousarray(out)
+
+
+def _kf_dispatch(yobs, obs, x, F, Q, A, Z, R, xi00, P00, want_states):
+    """Normalize the arguments and run the complete core (``obs is None``,
+    the pre-E7 path exactly) or the row-selection core."""
+    T = np.asarray(yobs).shape[0]
+    args = (
+        np.ascontiguousarray(x, dtype=np.float64),
+        np.ascontiguousarray(F, dtype=np.float64),
+        _as_Q_path(Q, T),
+        np.ascontiguousarray(A, dtype=np.float64),
+        _as_Z_path(Z, T),
+        _as_R_path(R, T),
+        np.ascontiguousarray(xi00, dtype=np.float64),
+        np.ascontiguousarray(P00, dtype=np.float64),
+        want_states,
+    )
+    if obs is None:
+        return _kf_core(np.ascontiguousarray(yobs, dtype=np.float64), *args)
+    return _kf_core_missing(zero_masked(yobs, obs), obs, *args)
+
+
 def kalman_loglik(
     yobs: np.ndarray,
     x: np.ndarray,
@@ -363,6 +502,7 @@ def kalman_loglik(
     R: np.ndarray,
     xi00: np.ndarray,
     P00: np.ndarray,
+    mask=None,
 ) -> float:
     """KF log-likelihood of ``yobs`` (T,m) given exogenous ``x`` (T,k) and
     the state-space (F, Q, A, Z, R) with explicit initial state
@@ -378,7 +518,17 @@ def kalman_loglik(
     ``Z_t = Z0 + sum_j x_t[j] Zx_j``). lw_sv passes a constant Q: in the
     marginalized LW form its SV shocks are measurement errors, so time
     variation enters through R_t.
+
+    ``mask`` (E7, missing observations): ``None`` (the default) runs the
+    complete-data filter exactly as before; a (T, m) observed mask (truthy
+    = observed; or ``"nan"`` to derive it from ``yobs``) runs the
+    row-selection filter :func:`_kf_core_missing`, whose Stan mirror is
+    ``kalman_loglik_missing`` (``stan/functions/kalman_loglik_tv_missing.stan``).
     """
+    obs = as_obs_mask(mask, yobs)
+    if obs is not None:
+        ll, *_ = _kf_dispatch(yobs, obs, x, F, Q, A, Z, R, xi00, P00, False)
+        return float(ll)
     yobs = np.ascontiguousarray(yobs, dtype=np.float64)
     ll, *_ = _kf_core(
         yobs,
@@ -533,13 +683,32 @@ def kalman_smoother(
     R: np.ndarray,
     xi00: np.ndarray,
     P00: np.ndarray,
+    mask=None,
 ) -> dict:
     """Run the filter + RTS smoother. Returns a dict with 'loglik',
     'xi_filt' (T,n), 'P_filt', 'xi_pred', 'P_pred', 'xi_smooth' (T,n),
     'P_smooth' -- the filtered/one-sided and smoothed/two-sided state
     paths G5a compares against the HLW oracle. ``R`` is (m, m) constant or
     a (T, m, m) path, ``Q`` (n, n) constant or a (T, n, n) path, and ``Z``
-    (m, n) constant or a (T, m, n) path, as in :func:`kalman_loglik`."""
+    (m, n) constant or a (T, m, n) path, as in :func:`kalman_loglik`.
+
+    ``mask`` (E7): as in :func:`kalman_loglik`. The RTS recursion itself
+    is unchanged -- it consumes the predicted/filtered moments, and at a
+    fully missing period the filtered moments equal the predicted ones,
+    which is exactly the missing-data RTS smoother."""
+    obs = as_obs_mask(mask, yobs)
+    if obs is not None:
+        ll, xi_pred, P_pred, xi_filt, P_filt = _kf_dispatch(yobs, obs, x, F, Q, A, Z, R, xi00, P00, True)
+        xi_sm, P_sm = _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, np.ascontiguousarray(F, dtype=np.float64))
+        return {
+            "loglik": float(ll),
+            "xi_pred": xi_pred,
+            "P_pred": P_pred,
+            "xi_filt": xi_filt,
+            "P_filt": P_filt,
+            "xi_smooth": xi_sm,
+            "P_smooth": P_sm,
+        }
     yobs = np.ascontiguousarray(yobs, dtype=np.float64)
     T = yobs.shape[0]
     x_c = np.ascontiguousarray(x, dtype=np.float64)
@@ -715,6 +884,7 @@ def recover_shocks(
     F: np.ndarray,
     meta,
     M: np.ndarray | None = None,
+    mask=None,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """FAMILY-GENERIC structural-shock recovery (S6 WP2): invert a drawn
     state path into the named STATE shocks via the family's declared
@@ -730,6 +900,11 @@ def recover_shocks(
     lw_sv-specific slot arithmetic this generalizes; for lw_sv the two
     are bit-identical, pinned by tests/test_smoother_sim.py) -- see that
     function's boundary note about w_0's lag-copy rows.
+    ``mask`` (E7): a (T, m) observed mask; the measurement residual at a
+    MISSING entry does not exist (there is no observation to take it
+    from), so it is NaN there -- and, through the ``M`` solve, so is any
+    later shock in the recursive order that needs it. State shocks are
+    unaffected (the drawn state path is complete).
     Returns ``({state_shock: (T,)}, {measurement_shock: (T,)})``."""
     xi_prev = np.vstack([xi00[None, :], xi_draw[:-1]])
     w = xi_draw - xi_prev @ F.T
@@ -741,6 +916,8 @@ def recover_shocks(
         eps[shock] = acc / coef
     state_shocks = {s: eps[s] for s in meta.state_shocks}
     e = yobs - x @ A - _obs_mean_states(np.asarray(Z, dtype=np.float64), xi_draw)
+    if mask is not None:
+        e = np.where(np.asarray(mask) != 0, e, np.nan)
     if M is None:
         meas_shocks = {name: e[:, meta.meas_shock_row(name)] for name in meta.measurement_shocks}
     else:
@@ -857,6 +1034,7 @@ def simulate_smoother_draw(
     zero_noise: bool = False,
     meta=None,
     M: np.ndarray | None = None,
+    mask=None,
 ) -> SimSmootherDraw:
     """One Durbin & Koopman (2002) simulation-smoother draw
     (plans/S4-plan.md's resolved open question 1, the literal two-pass DK
@@ -914,6 +1092,14 @@ def simulate_smoother_draw(
     dicts, so both interfaces are always available. ``M`` (S8 E5): the
     draw's measurement-shock loading matrix when it is not the identity.
 
+    ``mask`` (E7, missing observations): a (T, m) observed mask (or
+    ``"nan"``). Both smooths (real data and the plus path) run the
+    row-selection filter with the SAME mask, so the DK identity holds
+    unchanged: the plus path is simulated complete and its masked entries
+    are simply never read, exactly as the real data's. The drawn state
+    path is then a draw from ``p(xi_1:T | observed entries)``; measurement
+    shocks at missing entries are NaN (:func:`recover_shocks`).
+
     Returns a :class:`SimSmootherDraw` with the drawn state path and the
     recovered structural shocks (spec §2.4 point 2), each length T.
     """
@@ -931,19 +1117,23 @@ def simulate_smoother_draw(
     P00 = np.ascontiguousarray(P00, dtype=np.float64)
     R_path = _as_R_path(R, yobs.shape[0])
 
+    obs = as_obs_mask(mask, yobs)
+    if obs is not None:
+        yobs = zero_masked(yobs, obs)
+
     if xi_smooth is None:
-        xi_smooth = kalman_smoother(yobs, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
+        xi_smooth = kalman_smoother(yobs, x, F, Q, A, Z, R_path, xi00, P00, mask=obs)["xi_smooth"]
     xi_smooth = np.ascontiguousarray(xi_smooth, dtype=np.float64)
 
     xi_plus, y_plus = _simulate_plus_path(
         F, Q, A, Z, R_path, x, xi00, P00, rng, zero_noise=zero_noise
     )
-    xi_plus_smooth = kalman_smoother(y_plus, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
+    xi_plus_smooth = kalman_smoother(y_plus, x, F, Q, A, Z, R_path, xi00, P00, mask=obs)["xi_smooth"]
 
     xi_draw = xi_smooth - xi_plus_smooth + xi_plus
 
     if meta is not None:
-        state_shocks, meas_shocks = recover_shocks(xi_draw, xi00, yobs, x, A, Z, F, meta, M)
+        state_shocks, meas_shocks = recover_shocks(xi_draw, xi00, yobs, x, A, Z, F, meta, M, mask=obs)
         return SimSmootherDraw(
             xi_draw=xi_draw,
             eps_ystar=state_shocks.get("ystar"),
@@ -958,6 +1148,9 @@ def simulate_smoother_draw(
     eps_ystar, eps_g, eps_z, eps_is, eps_pc = _recover_structural_shocks(
         xi_draw, xi00, yobs, x, A, Z, F
     )
+    if obs is not None:
+        eps_is = np.where(obs[:, 0] != 0, eps_is, np.nan)
+        eps_pc = np.where(obs[:, 1] != 0, eps_pc, np.nan)
 
     return SimSmootherDraw(
         xi_draw=xi_draw,

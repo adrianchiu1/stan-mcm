@@ -27,6 +27,7 @@ from typing import Any, Callable, Type
 from pydantic import BaseModel
 
 from specs.schema.authored import AuthoredOptions, AuthoredOutputs
+from specs.schema.authored import missing_allowed as _authored_missing_allowed
 from specs.schema.authored import required_mapping as _authored_required_mapping
 from specs.schema.local_level import LocalLevelOptions
 from specs.schema.lw_sv import LwSvOptions, LwSvOutputs
@@ -85,6 +86,13 @@ class FamilyEntry:
       family: its observables + exogenous series), a plain callable
       ``(options) -> tuple[str, ...]`` consulted instead of the static
       ``required_mapping``.
+    - ``dynamic_missing_allowed`` (E7): a plain callable ``(options) ->
+      tuple[str, ...]`` naming the model variables (``data.mapping`` keys)
+      that MAY contain missing values for these options -- the data loader
+      (``macrotoolkit.data.load_data``) accepts NaN/empty cells in exactly
+      those columns and keeps rejecting them everywhere else. ``None`` (every
+      hand-written family) = complete data required. The authored family
+      declares its ``missing_observables`` (row-selection Kalman filter).
     """
 
     options_model: Type[BaseModel]
@@ -103,6 +111,14 @@ class FamilyEntry:
     validation_suite: str | None = None
     display_name: str | None = None
     dynamic_required_mapping: Callable[[Any], tuple[str, ...]] | None = None
+    dynamic_missing_allowed: Callable[[Any], tuple[str, ...]] | None = None
+
+    def missing_allowed_for(self, options: Any) -> tuple[str, ...]:
+        """The model variables that may contain missing values (E7);
+        empty = complete data required."""
+        if self.dynamic_missing_allowed is not None:
+            return tuple(self.dynamic_missing_allowed(options))
+        return ()
 
     def required_mapping_for(self, options: Any) -> tuple[str, ...]:
         """The ``data.mapping`` keys this family needs for ``options``."""
@@ -225,6 +241,7 @@ FAMILY_REGISTRY: dict[str, FamilyEntry] = {
         validation_suite="macrotoolkit.authoring.validation:suite_for",
         display_name="Authored model",
         dynamic_required_mapping=_authored_required_mapping,
+        dynamic_missing_allowed=_authored_missing_allowed,
     ),
 }
 

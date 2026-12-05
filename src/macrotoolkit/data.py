@@ -20,7 +20,11 @@ once S2 introduces them.
 
 No silent fallbacks: missing files, missing columns, unparseable dates, and
 missing/non-numeric values in mapped columns are all hard errors that name
-the offending field/column and say what to do about it.
+the offending field/column and say what to do about it -- except that a
+family may DECLARE (registry ``dynamic_missing_allowed``, E7) model
+variables whose cells may be empty/NaN (the authored family's
+``missing_observables``, handled by the row-selection Kalman filter);
+non-numeric text is still an error there.
 """
 from __future__ import annotations
 
@@ -115,9 +119,27 @@ def load_data(spec: RunSpec, spec_path: Path | None = None, *, base_dir: Path | 
             f"could not be parsed as dates: {exc}"
         ) from exc
 
+    from specs.schema import get_family
+
+    missing_ok = set(get_family(spec.model.family).missing_allowed_for(spec.model.options))
     df = pd.DataFrame({"date": dates})
     for model_var, csv_col in spec.data.mapping.items():
         series = pd.to_numeric(raw_df[csv_col], errors="coerce")
+        if model_var in missing_ok:
+            # E7: the family declares this variable may be MISSING (empty
+            # cell / NaN) -- the row-selection Kalman filter handles it. A
+            # non-empty cell that is not numeric is still an error.
+            n_bad = int((series.isna() & raw_df[csv_col].notna()).sum())
+            if n_bad:
+                raise ValueError(
+                    f"data.mapping[{model_var!r}] = {csv_col!r} in {data_path} "
+                    f"has {n_bad} non-empty value(s) that are not numeric. "
+                    f"Missing values are allowed in this column (the model "
+                    f"declares it in missing_observables) but must be empty "
+                    f"cells or NaN, not text."
+                )
+            df[model_var] = series
+            continue
         n_bad = int(series.isna().sum())
         if n_bad:
             raise ValueError(

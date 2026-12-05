@@ -36,6 +36,16 @@ def half_normal(sd: float) -> dict:
     return {"dist": "half_normal", "sd": float(sd)}
 
 
+def inv_gamma(df: float, mode: float) -> dict:
+    """E7/IG: an inverse-gamma prior on a shock's VARIANCE, given as degrees
+    of freedom and the MODE of the variance (the Del Negro et al. world
+    real rate package's convention; Stan ``inv_gamma(df/2, mode*(df+2)/2)``
+    -- ``specs/schema/authored.py::InvGammaPrior``). Declare it on the
+    parameter a shock's ``sd`` names: ``"sigma_tau": au.inv_gamma(100,
+    0.01)``."""
+    return {"dist": "inv_gamma", "df": float(df), "mode": float(mode)}
+
+
 def beta(a: float, b: float) -> dict:
     return {"dist": "beta", "a": float(a), "b": float(b)}
 
@@ -92,6 +102,7 @@ class Model:
         initial_state: Mapping[str, dict] | None = None,
         exogenous: list[str] | None = None,
         forecast_rules: Mapping[str, dict] | None = None,
+        missing_observables: list[str] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -103,6 +114,8 @@ class Model:
             "initial_state": {k: dict(v) for k, v in (initial_state or {}).items()},
             "forecast_rules": {k: dict(v) for k, v in (forecast_rules or {}).items()},
         }
+        if missing_observables:
+            raw["missing_observables"] = list(missing_observables)  # E7
         self.options = AuthoredOptions.model_validate(raw)
 
     def to_dict(self) -> dict:

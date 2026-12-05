@@ -39,6 +39,9 @@
 
 functions {
 {% include "functions/kalman_loglik_tv.stan" %}
+{% if missing %}
+{% include "functions/kalman_loglik_tv_missing.stan" %}
+{% endif %}
 {% if sv %}
 {% include "functions/sv_rw_noncentered.stan" %}
 {% endif %}
@@ -47,6 +50,9 @@ functions {
 data {
   int<lower=1> T;
   matrix[T, {{ m }}] yobs;
+{% if missing %}
+  array[T, {{ m }}] int<lower=0, upper=1> obs_mask;   // E7: 1 = observed; yobs at a 0 is never read
+{% endif %}
 {% if k > 0 %}
   matrix[T, {{ k }}] x;
 {% endif %}
@@ -182,7 +188,12 @@ transformed parameters {
 {% endif %}
   // The Kalman-filter marginal log-likelihood (the shared filter; states
   // marginalized, Rao-Blackwellized likelihood).
+{% if missing %}
+  // E7: missing observations -- the row-selection filter over obs_mask.
+  real kf_loglik = kalman_loglik_missing(yobs, obs_mask, x, F, {% if sv_state %}Qt{% else %}Q{% endif %}, A, {% if Z.tv %}Zt{% else %}Z{% endif %}, {% if sv_meas %}Rt{% else %}R{% endif %}, xi00, P00);
+{% else %}
   real kf_loglik = kalman_loglik(yobs, x, F, {% if sv_state %}Qt{% else %}Q{% endif %}, A, {% if Z.tv %}Zt{% else %}Z{% endif %}, {% if sv_meas %}Rt{% else %}R{% endif %}, xi00, P00);
+{% endif %}
 }
 
 model {

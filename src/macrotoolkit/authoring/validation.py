@@ -87,7 +87,8 @@ def suite_for(spec_or_path, *, base_dir: str | Path | None = None, data=None, n_
 
 
 def simulate_dataset(compiled: CompiledModel, params: Mapping[str, float], rng: np.random.Generator, T: int, *,
-                     xi00: np.ndarray, P00: np.ndarray, exog_paths: Mapping[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+                     xi00: np.ndarray, P00: np.ndarray, exog_paths: Mapping[str, np.ndarray] | None = None,
+                     return_states: bool = False) -> dict[str, np.ndarray]:
     """One dataset from the model's own equations via the engine --
     exactly the generative model the rendered program's KF likelihood
     defines: ``xi_0 ~ N(xi00, P00)``, SV shocks continue from
@@ -127,13 +128,29 @@ def simulate_dataset(compiled: CompiledModel, params: Mapping[str, float], rng: 
     xi_init = xi00 + _psd_sqrt(P00) @ rng.standard_normal(len(xi00))
     out = simulate_forward(F, dm.Q, A, Z, meta, xi_init, {}, exog_seeds, rules, meas_noise, T, rng, state_noise=state_noise, meas_loading=dm.M,
                            loadings=dm.loadings)
-    return {**{o: out["obs"][:, i].copy() for i, o in enumerate(meta.obs_names)}, **out_exog}
+    result = {**{o: out["obs"][:, i].copy() for i, o in enumerate(meta.obs_names)}, **out_exog}
+    if return_states:
+        # E7 recovery: the TRUE simulated state path (T, n), for scoring
+        # state recovery; never passed to Stan.
+        result["_states"] = np.asarray(out["states"], dtype=np.float64).copy()
+    return result
 
 
-def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray, anchors: Mapping[str, float]):
+def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray, anchors: Mapping[str, float],
+                     obs_mask: np.ndarray | None = None):
     """The design's Stan data at FIXED anchors: ``L`` zero pre-sample rows
     for the observables (the simulator's zero-seeded registers), the
-    exogenous series' full simulated/supplied paths."""
+    exogenous series' full simulated/supplied paths. E7: a missing-data
+    model needs a FIXED (T, m) ``obs_mask`` (1 = observed) -- the design's
+    missingness pattern, applied to every simulated dataset (the simulator
+    draws complete data; the masked entries are never read)."""
+    if compiled.missing_on and obs_mask is None:
+        raise ValueError(
+            f"authored model {compiled.name!r} declares missing_observables: the design needs obs_mask, a (T, m) "
+            f"observed mask applied to every simulated dataset."
+        )
+    if obs_mask is not None and not compiled.missing_on:
+        raise ValueError(f"obs_mask given but authored model {compiled.name!r} declares no missing_observables.")
 
     def stan_data(dataset: Mapping[str, np.ndarray]) -> dict:
         L = compiled.lag_depth
@@ -142,6 +159,15 @@ def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray,
             series[e] = np.asarray(dataset[e], dtype=np.float64)
         yobs, x = compiled.regressors(series)
         data = {"T": int(yobs.shape[0]), "yobs": yobs, "xi00": np.asarray(xi00, dtype=np.float64), "P00": np.asarray(P00, dtype=np.float64)}
+        if obs_mask is not None:
+            from macrotoolkit.smoother import as_obs_mask, zero_masked
+
+            mask = as_obs_mask(obs_mask, yobs).astype(np.int64)
+            allowed = np.array([o in compiled.options.missing_observables for o in compiled.meta.obs_names])
+            if np.any((mask == 0) & ~allowed[None, :]):
+                raise ValueError("obs_mask masks an observable that is not declared in missing_observables.")
+            data["yobs"] = zero_masked(yobs, mask)
+            data["obs_mask"] = mask
         if x.shape[1] > 0:
             data["x"] = x
         data.update({k: float(v) for k, v in anchors.items()})
@@ -165,7 +191,7 @@ def _ranked(compiled: CompiledModel, anchors: Mapping[str, float], priors: Mappi
     return out
 
 
-def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float] | None, exog_paths):
+def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float] | None, exog_paths, obs_mask=None):
     compiled = compiled_for_spec(spec)
     priors = compiled.resolve_priors(spec.priors)
     anchors = dict(anchors or {})
@@ -180,17 +206,18 @@ def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float
     def simulate(params: dict, rng: np.random.Generator):
         return simulate_dataset(compiled, params, rng, T, xi00=xi00, P00=P00, exog_paths=exog_paths)
 
-    return compiled, priors, anchors, draw_prior, simulate, _fixed_stan_data(compiled, xi00, P00, anchors)
+    return compiled, priors, anchors, draw_prior, simulate, _fixed_stan_data(compiled, xi00, P00, anchors, obs_mask)
 
 
 def recovery_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_datasets: int, seed_base: int,
-                    anchors: Mapping[str, float] | None = None, exog_paths=None, bias_params: Sequence[str] | None = None, **sampler):
+                    anchors: Mapping[str, float] | None = None, exog_paths=None, bias_params: Sequence[str] | None = None,
+                    obs_mask=None, **sampler):
     """A :class:`RecoveryDesign` (G2's shape) for an authored spec at FIXED
     initial-state / h_0 anchors (the G3/G4/UCSV fixed-anchor pattern: the
     simulator draws before any data exists). Not run here."""
     from macrotoolkit.validation.recovery import RecoveryDesign
 
-    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths)
+    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths, obs_mask)
     ranked = _ranked(compiled, anchors, priors)
     return RecoveryDesign(
         name=name, family="authored", model_options=spec.model.options, prior_overrides=dict(spec.priors),
@@ -201,13 +228,13 @@ def recovery_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_datasets: 
 
 
 def sbc_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_replications: int, rank_draws: int, rank_bins: int, seed_base: int,
-               anchors: Mapping[str, float] | None = None, exog_paths=None, **sampler):
+               anchors: Mapping[str, float] | None = None, exog_paths=None, obs_mask=None, **sampler):
     """An :class:`SbcDesign` (G3/G4's shape) for an authored spec at fixed
     anchors. Constructing it is NOT pre-registering it: record the
     constants in DECISIONS.md before any run (ENGINEERING.md rung 3)."""
     from macrotoolkit.validation.sbc import SbcDesign
 
-    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths)
+    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths, obs_mask)
     return SbcDesign(
         name=name, family="authored", model_options=spec.model.options, prior_overrides=dict(spec.priors),
         draw_prior=draw_prior, simulate=simulate, stan_data=stan_data, ranked_params=_ranked(compiled, anchors, priors),

@@ -3,6 +3,123 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E7 (missing observations in the shared Kalman machinery)
+  and the inverse-gamma (df, mode) scale prior: design, gates, and the
+  pre-registered recovery/SBC designs (recorded BEFORE any run).** Owner's
+  request ("add (1) and (3) to stan-mcm"), for the r* suite's GE2 (an
+  unbalanced 18-country annual panel; a trend-volatility prior centred
+  away from zero). Branch `claude/kf-missing-obs-iw-prior` from `main`
+  4a3e2ea. What was decided, and why:
+  (1) **Row selection, in a SEPARATE Stan file.** The masked filter is
+  `kalman_loglik_missing(yobs, obs, x, F, Q, A, Z, R, xi00, P00)` in
+  `stan/functions/kalman_loglik_tv_missing.stan` (the `Q_t`/`Z_t`/`R_t`
+  array core + the seven constant-case `rep_array` overloads, the
+  kalman_loglik_tv.stan pattern): at each t only the observed rows of
+  `yobs_t`, `A'x_t`, `Z_t` and the observed block `R_t[idx, idx]` enter
+  the update; a period with no observed row is a pure prediction step.
+  It is a separate file, included only by a program that declares
+  missing observations, because `kalman_loglik_tv.stan` is inlined into
+  EVERY rendered program: editing it would have re-identified every run
+  (the S6/S9 hash consequence). Unlike S6/S9, E7 therefore costs NO
+  re-identification: all 21 committed example specs render, serialize
+  and hash to their pre-E7 run ids (pinned by
+  `tests/fixtures/render/pre_e7_example_identities.json`, captured on
+  the untouched tree before any edit; the S7 pin passes unchanged).
+  (2) **How missingness is passed: an integer observed mask**
+  `array[T, m] int<lower=0, upper=1> obs_mask` (1 = observed), with the
+  masked `yobs` entries written as 0.0 by the Python side
+  (`smoother.zero_masked`) and never read. Checked: cmdstanpy writes NaN
+  into the JSON data file and CmdStan 2.36 accepts it in a `matrix`
+  (the G1 harness feeds NaN at masked entries and gets bit-identical
+  values), but NaN-as-data is not relied on -- the mask is explicit, the
+  data stay finite, and the Python mirror takes the same `(yobs, mask)`.
+  Python: `kalman_loglik`, `kalman_smoother`, `simulate_smoother_draw`
+  and `recover_shocks` take `mask=None` (default = the complete-data code
+  path, untouched and bit-identical) or a (T, m) mask (or `"nan"`); the
+  numba kernel `_kf_core_missing` mirrors the Stan function operation
+  for operation. The RTS recursion is unchanged (it consumes the masked
+  filter's moments). The DK simulation smoother runs BOTH smooths with
+  the same mask (the plus path is simulated complete; its masked entries
+  are not read), so the DK identity holds unchanged; recovered
+  measurement shocks are NaN at missing entries (no observation, no
+  residual) -- and, through an E5 `M` solve, so is any later shock that
+  needs one.
+  (3) **Spec schema / data layer.** The authored family declares
+  `model.options.missing_observables: [..]` (observables only; OMITTED
+  from the serialization when empty, so pre-E7 specs keep their
+  canonical form). Rules: an observable listed there must not feed the
+  regressor matrix (a lag or a `mean()` of itself -- the regressor at a
+  missing period would not exist) and must not anchor an SV
+  `log_var_diff`; a `first_obs` initial mean that is missing is a
+  data-time error; exogenous series must be complete. The registry gains
+  `FamilyEntry.dynamic_missing_allowed` (`missing_allowed_for(options)`);
+  `macrotoolkit.data.load_data` accepts empty/NaN cells in exactly the
+  declared columns (text is still an error) and keeps rejecting them
+  everywhere else. The hand-written families (lw_sv, ucsv, local_level)
+  declare nothing and are unchanged: lw_sv feeds every observable back
+  as a regressor; UCSV could take it (univariate, no feedback) but no
+  UCSV user needs it yet -- listed as a follow-up, not built
+  speculatively. The output layer follows the mask: `AuthoredRun.obs_mask`,
+  `results_core.smoother_draws(mask=)`, the HD-identity gate compares at
+  observed entries only (there is no observable to rebuild at a missing
+  one). The recovery/SBC design constructors take a fixed `obs_mask`.
+  (4) **The scale prior.** `{dist: inv_gamma, df, mode}` on a shock's
+  `sd` parameter is an inverse-gamma prior on the VARIANCE `sd^2`,
+  parameterised as the Del Negro-Giannone-Giannoni-Tambalotti world
+  real rate package states its trend prior: degrees of freedom and the
+  MODE of the variance. Read from the package (the copy held as
+  reference material in the r* repository,
+  `reference/replication/del_negro_discussion/scripts/MainModel1.m`:
+  `df0tr = 100`, `SC0tr = (...)^2/100` "Initial conditions Q", and
+  `Routines/CovarianceDraw.m`: `Sc0 = mS0*(df0+n+1); %From mode to
+  scale`, i.e. IW_n(df, S) with `S = mode*(df+n+1)`, whose mode is
+  `S/(df+n+1)`): the p = 1 case is `IG(alpha = df/2, beta = S/2)` with
+  `S = mode*(df+2)`, so **alpha = df/2, beta = mode*(df+2)/2** (the IG
+  mode `beta/(alpha+1)` is `mode` exactly; df 100 / mode 0.01 gives
+  Stan `inv_gamma(50, 0.51)`). Stamped as `target +=
+  inv_gamma_lpdf(square(s) | alpha, beta) + log(2 * s)` (the Jacobian
+  of s -> s^2; the parameter stays an sd, `<lower=0>`); the Python
+  prior sampler draws `s = sqrt(beta / Gamma(alpha, 1))`. Allowed only on
+  a parameter some shock's `sd` names; the half_normal and the
+  (truncated) normal options are untouched; `df`/`mode` are overridable
+  fields, the family is structure (the existing rule). **No
+  inverse-Wishart option was built**: the authored grammar has no full
+  state-covariance block (shocks are orthogonal and iid; correlated /
+  shared shocks are rejected at parse time), so there is nothing an IW
+  could sit on -- the owner's question below.
+  (5) **Gates.** G1 with missingness (`tests/test_e7_missing.py`, harness
+  `stan/templates/g1_missing_harness.stan.j2` + `tests/g1_missing_harness.py`):
+  50 random generic systems (n = 4, m = 3, k = 2, T = 60, time-varying
+  `Q_t`/`Z_t`/`R_t`, `R_t` with non-zero off-diagonals so the observed-block
+  selection is exercised) x 7 masks (all observed; scattered 15%; a
+  whole series missing; a missing stretch; leading/trailing blocks;
+  fully missing periods incl. the first and the last; all combined), on
+  the time-varying core AND a constant overload, gate 1e-8; the
+  all-observed mask equals the complete filter EXACTLY on both sides;
+  an independent dense joint-Gaussian oracle (stack every observed
+  entry, condition densely) for the log-likelihood and the RTS moments;
+  the DK zero-noise seam and Monte Carlo moments with a mask. Prior
+  check (`tests/test_iw_prior.py`): the mapping, the scalar-IW density
+  identity, and prior-predictive sampling on BOTH sides -- the Python
+  sampler (100,000 draws) and the STAMPED Stan statement sampled
+  prior-only with NUTS -- against the analytic IG mode and quantiles at
+  (df, mode) = (100, 0.01), (10, 0.25), (4, 1.0).
+  (6) **Pre-registered recovery and SBC designs (before any run;
+  `tests/test_e7_recovery.py`).** Model `e7_ll2`: `y1 = tau + e1`, `y2 =
+  tau + e2`, `tau = tau[-1] + eta`; `s_eta ~ inv_gamma(df 6, mode 0.04)`,
+  `s1, s2 ~ half_normal(1)`, `tau_0 ~ N(0, 2^2)`; both observables in
+  `missing_observables`. Fixed mask, T = 120, seed 20261211: ~10%
+  scattered per series, y2 missing rows 40-59, y1 missing rows 0-9, rows
+  80-82 fully missing. Recovery: 20 datasets, seed base 20261212, 2
+  chains x 500/500, adapt_delta 0.95, max_treedepth 12; PASS = pooled
+  90%-CI coverage of (s_eta, s1, s2) in [0.80, 0.97], each >= 0.6, no
+  |bias t| >= 3, AND pooled pointwise 90%-band coverage of the TRUE
+  tau_t path (masked DK draws at 200 thinned posterior draws per
+  dataset) in [0.80, 0.97] over all periods and over the periods with a
+  missing entry. SBC: 100 replications, seed base 20261300, same
+  sampler, rank_draws 99, rank_bins 10, chi^2 p-floor 0.001 on s_eta,
+  s1, s2. Results are recorded in the entry that follows once run.
+
 - **2026-09-05 — S9 numerics-reviewer pass over the WP1-WP3 change set
   (before the commit): NO must-fix; two should-fix, both dispositioned.**
   The reviewer hand-traced the eight `(Q, Z, R)` overload combinations

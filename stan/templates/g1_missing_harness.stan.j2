@@ -1,0 +1,59 @@
+// g1_missing_harness.stan -- TEST-ONLY harness for gate G1 with MISSING
+// OBSERVATIONS (E7; tests/test_e7_missing.py), rendered from
+// g1_missing_harness.stan.j2.
+//
+// Not a model family. A batch of random GENERIC state-space systems
+// (F, A, xi00, P00 per point; Q_t, Z_t, R_t paths per point, R_t with
+// non-zero off-diagonals so the observed-block selection R_t[idx, idx] is
+// exercised) arrives as DATA together with a set of observed masks
+// (scattered, a whole series missing, leading/trailing blocks, fully
+// missing periods incl. the first and last, their combination, and the
+// all-observed mask). Evaluated with fixed_param for one iteration, the
+// generated quantities expose, per mask and point:
+//   ll_tv     -- kalman_loglik_missing, the full time-varying core
+//   ll_const  -- kalman_loglik_missing, the constant (Q, Z, R) overload at
+//                each point's period-1 matrices
+//   ll_complete_tv / ll_complete_const -- kalman_loglik (the complete
+//                filter, kalman_loglik_tv.stan) at the same inputs: the
+//                all-observed mask must reproduce it EXACTLY.
+// The Python mirror (macrotoolkit.smoother._kf_core_missing) is compared
+// against ll_tv / ll_const at ~1e-12.
+
+functions {
+{% include "functions/kalman_loglik_tv.stan" %}
+{% include "functions/kalman_loglik_tv_missing.stan" %}
+}
+
+data {
+  int<lower=1> T;
+  int<lower=1> m;
+  int<lower=1> n;
+  int<lower=0> k;
+  matrix[T, m] yobs;
+  matrix[T, k] x;
+  int<lower=1> n_points;
+  int<lower=1> n_masks;
+  array[n_masks, T, m] int<lower=0, upper=1> obs;
+  array[n_points] matrix[n, n] F;
+  array[n_points] matrix[k, m] A;
+  array[n_points] vector[n] xi00;
+  array[n_points] matrix[n, n] P00;
+  array[n_points, T] matrix[n, n] Q;
+  array[n_points, T] matrix[m, n] Z;
+  array[n_points, T] matrix[m, m] R;
+}
+
+generated quantities {
+  matrix[n_masks, n_points] ll_tv;
+  matrix[n_masks, n_points] ll_const;
+  vector[n_points] ll_complete_tv;
+  vector[n_points] ll_complete_const;
+  for (i in 1:n_points) {
+    ll_complete_tv[i] = kalman_loglik(yobs, x, F[i], Q[i], A[i], Z[i], R[i], xi00[i], P00[i]);
+    ll_complete_const[i] = kalman_loglik(yobs, x, F[i], Q[i, 1], A[i], Z[i, 1], R[i, 1], xi00[i], P00[i]);
+    for (s in 1:n_masks) {
+      ll_tv[s, i] = kalman_loglik_missing(yobs, obs[s], x, F[i], Q[i], A[i], Z[i], R[i], xi00[i], P00[i]);
+      ll_const[s, i] = kalman_loglik_missing(yobs, obs[s], x, F[i], Q[i, 1], A[i], Z[i, 1], R[i, 1], xi00[i], P00[i]);
+    }
+  }
+}

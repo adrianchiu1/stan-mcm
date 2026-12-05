@@ -84,6 +84,9 @@ class AuthoredRun:
     P00: np.ndarray
     anchors: dict[str, float]
     dates: pd.DatetimeIndex  # the T estimation rows
+    #: E7: the (T, m) observed mask of a missing-data model (``yobs`` keeps
+    #: NaN at the missing entries); ``None`` for complete data.
+    obs_mask: np.ndarray | None = None
 
     @property
     def sv_on(self) -> bool:
@@ -128,6 +131,7 @@ def load_authored_run(run_dir: str | Path) -> AuthoredRun:
         P00=P00,
         anchors=compiled.anchors(series),
         dates=pd.DatetimeIndex(df["date"].to_numpy()[L:]),
+        obs_mask=compiled.obs_mask(yobs),
     )
 
 
@@ -159,7 +163,7 @@ def _draw_loop(run: AuthoredRun, seed: int | None):
     idx = select_draw_indices(n_total, run.spec.outputs.smoother_draws)
     rng = np.random.default_rng(seed if seed is not None else run.spec.sampler.seed)
     it = smoother_draws(run.yobs, run.x, run.xi00, run.P00, run.meta, flat, idx,
-                        lambda f, i: matrices_for_draw(run.compiled, f, i, run.T), rng)
+                        lambda f, i: matrices_for_draw(run.compiled, f, i, run.T), rng, mask=run.obs_mask)
     return flat, idx, rng, it
 
 
@@ -663,10 +667,20 @@ def hd_reconstruction_error(spec: RunSpec, df, draw_index: int, *, seed_base: in
     F, Q, A, Z, R = c.build_matrices(params, h=h or None, T=T, x=x)  # Z is the Z_t path with data loadings (S9)
     M = c.build_M(params)
     loadings = c.build_loadings(params)
-    sim = simulate_smoother_draw(yobs, x, F, Q, A, Z, R, xi00, P00, rng, meta=c.meta, M=M)
+    mask = c.obs_mask(yobs)
+    if mask is None:
+        sim = simulate_smoother_draw(yobs, x, F, Q, A, Z, R, xi00, P00, rng, meta=c.meta, M=M)
+    else:
+        sim = simulate_smoother_draw(yobs, x, F, Q, A, Z, R, xi00, P00, rng, meta=c.meta, M=M, mask=mask)
     comps = state_components(F, c.meta, sim.xi_draw, sim.state_shocks)
     Z0 = Z if loadings is None else loadings.Z0
     bars = observable_bars(A, Z0, c.meta, comps, sim.meas_shocks, x, init_obs_seeds(c, series), M=M, loadings=loadings, coef_path=sim.xi_draw)
     total = sum(bars.values())
-    scale = max(float(np.max(np.abs(b))) for b in bars.values())
-    return float(np.max(np.abs(total - yobs))), scale
+    if mask is None:
+        scale = max(float(np.max(np.abs(b))) for b in bars.values())
+        return float(np.max(np.abs(total - yobs))), scale
+    # E7: the identity is checked where an observation EXISTS; at a missing
+    # entry there is no observable (and no measurement shock) to rebuild.
+    obs = mask != 0
+    scale = max(float(np.max(np.abs(b[obs]))) for b in bars.values())
+    return float(np.max(np.abs(total[obs] - yobs[obs]))), scale

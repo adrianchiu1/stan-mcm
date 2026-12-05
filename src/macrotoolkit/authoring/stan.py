@@ -39,6 +39,12 @@ What the template receives, and how it mirrors
   nu_<s>)`` -- exactly the hand templates' line).
 - ``kf_loglik`` as a transformed parameter (S6 WP3's mechanism), the
   quantity the fit-time mirror check and the M2 equivalence gate read.
+- ``missing`` (E7): a model with ``missing_observables`` additionally
+  includes ``functions/kalman_loglik_tv_missing.stan``, declares
+  ``array[T, m] int obs_mask`` and calls ``kalman_loglik_missing``; every
+  other render is byte-identical to the pre-E7 text.
+- An ``inv_gamma`` scale prior (E7/IG) stamps ``target +=
+  inv_gamma_lpdf(square(s) | alpha, beta) + log(2 * s)``.
 """
 from __future__ import annotations
 
@@ -122,6 +128,17 @@ def _prior_stmt(name: str, entry: dict) -> str:
         return f"{name} ~ normal(0, {_fmt_num(entry['sd'])});  // Half-N via <lower=0>"
     if dist == "beta":
         return f"{name} ~ beta({_fmt_num(entry['a'])}, {_fmt_num(entry['b'])});"
+    if dist == "inv_gamma":
+        # E7/IG: IG on the VARIANCE name^2, parameterised by (df, mode);
+        # log(2 * name) is the Jacobian of name -> name^2 (name declared
+        # <lower=0>). alpha/beta: specs/schema/authored.py::inv_gamma_alpha_beta.
+        from specs.schema.authored import inv_gamma_alpha_beta
+
+        a, b = inv_gamma_alpha_beta(entry["df"], entry["mode"])
+        return (
+            f"target += inv_gamma_lpdf(square({name}) | {_fmt_num(a)}, {_fmt_num(b)}) + log(2 * {name});"
+            f"  // IG(df={_fmt_num(entry['df'])}, mode={_fmt_num(entry['mode'])}) on the variance {name}^2"
+        )
     raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")  # pragma: no cover
 
 
@@ -173,6 +190,8 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
         "params": params,
         "sv_blocks": sv_blocks,
         "no_state_shocks": not meta.state_shocks,
+        # E7: the row-selection filter + obs_mask data (absent = the pre-E7 render, byte for byte).
+        "missing": compiled.missing_on,
     }
 
 

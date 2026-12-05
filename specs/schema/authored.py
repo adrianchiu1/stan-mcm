@@ -25,12 +25,15 @@ it, E3); transition equations linear in states and state shocks with an
 optional drift (E1); no transition equation at all (a pure regression /
 VAR, E0); non-centered random-walk log-variance SV on any shock; explicit
 initial conditions; priors from the menu the existing templates stamp
-(normal with optional truncation bounds, half_normal, beta).
+(normal with optional truncation bounds, half_normal, beta; and, since
+E7/IG, inv_gamma(df, mode) on a shock's VARIANCE).
 A STATE multiplied by a lagged observable, a ``mean()`` of one
 observable or an exogenous series (S9 E4: a time-varying coefficient,
 compiled to a data-dependent loading ``Z_t``) is allowed in a measurement
-equation. Nonlinearities beyond that one bilinear shape, regime
-switching, missing data, mixed frequency, time-varying transitions and
+equation. MISSING observations (E7) are allowed in the observables listed
+under ``missing_observables`` (row-selection Kalman filter), provided they
+are not fed back as regressors. Nonlinearities beyond that one bilinear
+shape, regime switching, mixed frequency, time-varying transitions and
 exact-diffuse initialization are rejected with a message.
 """
 from __future__ import annotations
@@ -38,7 +41,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
 
 from specs.schema.authored_structure import ModelStructure, ModelStructureError, compile_structure
 from specs.schema.equations import EquationSyntaxError, LinearityError, canonical_equation
@@ -89,7 +92,56 @@ class BetaPrior(BaseModel):
     b: float = Field(gt=0)
 
 
-Prior = Annotated[Union[NormalPrior, HalfNormalPrior, BetaPrior], Field(discriminator="dist")]
+class InvGammaPrior(BaseModel):
+    """``inv_gamma(df, mode)`` -- an inverse-gamma prior on the VARIANCE
+    ``sigma^2`` of a shock whose declared parameter is its standard
+    deviation ``sigma`` (DECISIONS.md 2026-12-05, E7/IG). Parameterised as
+    the Del Negro, Giannone, Giannoni & Tambalotti world-real-rate package
+    states its trend-innovation prior -- degrees of freedom and a MODE of
+    the variance (e.g. ``df: 100, mode: 0.01``) -- and it is exactly the
+    scalar case of that package's inverse-Wishart: IW_p(df, S) with scale
+    ``S = mode * (df + p + 1)`` (``CovarianceDraw.m``: "From mode to
+    scale") at ``p = 1`` is ``IG(alpha = df/2, beta = S/2)``, i.e.
+
+        alpha = df / 2,    beta = mode * (df + 2) / 2,
+
+    whose mode ``beta / (alpha + 1)`` is ``mode`` exactly. The prior is
+    centred AWAY from zero (density -> 0 as sigma^2 -> 0), unlike
+    half_normal. Stan: ``target += inv_gamma_lpdf(square(sigma) | alpha,
+    beta) + log(2 * sigma)`` (the Jacobian of sigma -> sigma^2), the
+    parameter declared ``<lower=0>``. Allowed only as a shock's ``sd``
+    parameter (its square is the shock variance)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dist: Literal["inv_gamma"]
+    df: float = Field(gt=0)
+    mode: float = Field(gt=0)
+
+    @property
+    def alpha(self) -> float:
+        return inv_gamma_alpha_beta(self.df, self.mode)[0]
+
+    @property
+    def beta(self) -> float:
+        return inv_gamma_alpha_beta(self.df, self.mode)[1]
+
+
+def inv_gamma_alpha_beta(df: float, mode: float) -> tuple[float, float]:
+    """``(alpha, beta)`` of Stan's ``inv_gamma(alpha, beta)`` for a variance
+    prior given as (degrees of freedom, mode): the p = 1 inverse-Wishart
+    ``IW(df, mode * (df + 2))`` -- ``alpha = df/2``, ``beta = mode*(df+2)/2``
+    (see :class:`InvGammaPrior`)."""
+    df = float(df)
+    mode = float(mode)
+    return df / 2.0, mode * (df + 2.0) / 2.0
+
+
+Prior = Annotated[Union[NormalPrior, HalfNormalPrior, BetaPrior, InvGammaPrior], Field(discriminator="dist")]
+
+#: Priors a constant-scale shock's ``sd`` parameter may carry: half_normal
+#: (the S7 default) or inv_gamma on its variance (E7/IG).
+SCALE_PRIORS = (HalfNormalPrior, InvGammaPrior)
 
 
 # ---------------------------------------------------------------------------
@@ -126,8 +178,8 @@ class SvSpec(BaseModel):
 
 
 class ShockSpec(BaseModel):
-    """Exactly one of ``sd`` (the name of a declared half_normal parameter
-    carrying the constant scale) or ``sv``."""
+    """Exactly one of ``sd`` (the name of a declared half_normal or
+    inv_gamma parameter carrying the constant scale) or ``sv``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -225,8 +277,25 @@ class AuthoredOptions(BaseModel):
     shocks: dict[str, ShockSpec]
     initial_state: dict[str, InitialStateSpec]
     forecast_rules: dict[str, ForecastRule] = Field(default_factory=dict)
+    #: E7: observables that may have MISSING values in the data (the
+    #: row-selection Kalman filter, ``kalman_loglik_tv_missing.stan``).
+    #: Empty (the default) = complete data required, exactly as before; an
+    #: empty list is OMITTED from the serialization (see
+    #: :meth:`_omit_empty_missing`), so every pre-E7 spec keeps its
+    #: canonical form, rendered program and run id byte-identically. An
+    #: observable listed here must not feed the regressor matrix (a lag or
+    #: a ``mean()`` of it) -- the regressor at a missing period would not
+    #: exist -- and must not anchor an SV ``log_var_diff``.
+    missing_observables: list[str] = Field(default_factory=list)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_missing(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("missing_observables"):
+            data.pop("missing_observables", None)
+        return data
 
     @field_validator("name")
     @classmethod
@@ -254,19 +323,21 @@ class AuthoredOptions(BaseModel):
         # Canonicalize the equations in place (formatting never reaches the hash).
         self.equations.measurement = [canonical_equation(e) for e in self.equations.measurement]
         self.equations.transition = [canonical_equation(e) for e in self.equations.transition]
-        # Shock scales must be declared half_normal parameters.
+        # Shock scales must be declared half_normal (or, E7/IG, inv_gamma-on-the-variance) parameters.
+        scale_params: set[str] = set()
         for sh, decl in self.shocks.items():
             if decl.sd is not None:
+                scale_params.add(decl.sd)
                 prior = self.parameters.get(decl.sd)
                 if prior is None:
                     raise ValueError(
                         f"model.options.shocks[{sh!r}].sd = {decl.sd!r} is not a declared parameter; declare it under "
-                        f"parameters as {{dist: half_normal, sd: <scale>}}."
+                        f"parameters as {{dist: half_normal, sd: <scale>}} or {{dist: inv_gamma, df: <df>, mode: <variance mode>}}."
                     )
-                if not isinstance(prior, HalfNormalPrior):
+                if not isinstance(prior, SCALE_PRIORS):
                     raise ValueError(
-                        f"model.options.shocks[{sh!r}].sd = {decl.sd!r} must be a half_normal parameter (a positive "
-                        f"scale); got dist={prior.dist!r}."
+                        f"model.options.shocks[{sh!r}].sd = {decl.sd!r} must be a half_normal or inv_gamma parameter (a "
+                        f"positive scale); got dist={prior.dist!r}."
                     )
             else:
                 anchor = decl.sv.mu_h0
@@ -274,6 +345,36 @@ class AuthoredOptions(BaseModel):
                     raise ValueError(
                         f"model.options.shocks[{sh!r}].sv.mu_h0.series = {anchor.series!r} is not an observable "
                         f"(the log_var_diff anchor is computed from an observed series)."
+                    )
+        for name, prior in self.parameters.items():
+            if isinstance(prior, InvGammaPrior) and name not in scale_params:
+                raise ValueError(
+                    f"model.options.parameters[{name!r}]: an inv_gamma prior is a prior on a shock VARIANCE and may only "
+                    f"be declared on a parameter used as some shock's 'sd' (its square is the variance); {name!r} is not."
+                )
+        # E7: missing observables -- observables only, not fed back as regressors, not SV anchors.
+        if len(set(self.missing_observables)) != len(self.missing_observables):
+            raise ValueError(f"model.options.missing_observables lists a name twice: {self.missing_observables}.")
+        for o in self.missing_observables:
+            if o not in self.observables:
+                raise ValueError(
+                    f"model.options.missing_observables: {o!r} is not an observable ({list(self.observables)}); only "
+                    f"observables may have missing values (exogenous series must be complete)."
+                )
+        if self.missing_observables:
+            fed_back = sorted({t[1] for t in structure.feedback_map if t[0] in ("obs_lag", "obs_lag_mean")} & set(self.missing_observables))
+            if fed_back:
+                raise ValueError(
+                    f"model.options.missing_observables: {fed_back} also enter the regressor matrix as lags/means of "
+                    f"themselves -- at a missing period that regressor would not exist. Missing observations are supported "
+                    f"for observables that are not fed back (carry the dynamics in a state instead)."
+                )
+            for sh, decl in self.shocks.items():
+                anchor = decl.sv.mu_h0 if decl.sv is not None else None
+                if isinstance(anchor, LogVarDiffAnchor) and anchor.series in self.missing_observables:
+                    raise ValueError(
+                        f"model.options.shocks[{sh!r}].sv.mu_h0: the log_var_diff anchor series {anchor.series!r} is "
+                        f"listed in missing_observables; give mu_h0 as a number."
                     )
         # Initial state: every state, nothing else.
         states = set(structure.state_names)
@@ -332,12 +433,12 @@ class AuthoredOptions(BaseModel):
 
     def bounds(self) -> dict[str, tuple[float | None, float | None]]:
         """Per parameter ``(lower, upper)`` constraint (None = unbounded);
-        half_normal is ``(0, None)``, beta ``(0, 1)``."""
+        half_normal and inv_gamma are ``(0, None)``, beta ``(0, 1)``."""
         out: dict[str, tuple[float | None, float | None]] = {}
         for name, prior in self.parameters.items():
             if isinstance(prior, NormalPrior):
                 out[name] = (prior.lower, prior.upper)
-            elif isinstance(prior, HalfNormalPrior):
+            elif isinstance(prior, (HalfNormalPrior, InvGammaPrior)):
                 out[name] = (0.0, None)
             else:
                 out[name] = (0.0, 1.0)
@@ -376,3 +477,10 @@ def required_mapping(options: AuthoredOptions) -> tuple[str, ...]:
     """The ``data.mapping`` keys an authored model needs: its observables
     and exogenous series (the registry's ``dynamic_required_mapping``)."""
     return tuple(options.observables) + tuple(options.exogenous)
+
+
+def missing_allowed(options: AuthoredOptions) -> tuple[str, ...]:
+    """The ``data.mapping`` keys that may hold missing values (E7): the
+    model's ``missing_observables`` (the registry's
+    ``dynamic_missing_allowed``)."""
+    return tuple(options.missing_observables)

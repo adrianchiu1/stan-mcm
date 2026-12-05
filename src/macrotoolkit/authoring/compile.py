@@ -42,7 +42,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from macrotoolkit.families.base import Const, ExogLag, ObsLag, ObsLagMean, StateSpaceMeta
-from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor
+from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, inv_gamma_alpha_beta
 from specs.schema.authored_structure import CONST_STATE, ModelStructure
 from specs.schema.equations import Expr, Num, evaluate
 
@@ -398,6 +398,12 @@ class CompiledModel:
                 continue
             init = self.options.initial_state[name]
             mean = float(series[init.mean.first_obs][L]) if isinstance(init.mean, FirstObs) else float(init.mean)
+            if not np.isfinite(mean):
+                raise ValueError(
+                    f"authored model {self.name!r}: initial_state[{name!r}].mean.first_obs = {init.mean.first_obs!r} is "
+                    f"MISSING at the first estimation row; give the mean as a number (or start the sample where the "
+                    f"series is observed)."
+                )
             xi00[i] = mean
             P00[i, i] = float(init.sd) ** 2
         return xi00, P00
@@ -421,14 +427,50 @@ class CompiledModel:
                 out[f"mu_h0_{shock}"] = float(anchor)
         return out
 
+    # --- missing observations (E7) -------------------------------------
+    @property
+    def missing_on(self) -> bool:
+        """The model declares ``missing_observables`` (the rendered program
+        then takes an ``obs_mask`` and runs ``kalman_loglik_missing``)."""
+        return bool(self.options.missing_observables)
+
+    def obs_mask(self, yobs: np.ndarray) -> np.ndarray | None:
+        """The (T, m) observed mask (int, 1 = observed) for a missing-data
+        model, ``None`` otherwise. A NaN in an observable NOT declared in
+        ``missing_observables`` is an error (the loader already refuses
+        it; this guards data that bypass the loader)."""
+        yobs = np.asarray(yobs, dtype=np.float64)
+        finite = np.isfinite(yobs)
+        allowed = np.array([o in self.options.missing_observables for o in self.meta.obs_names], dtype=bool)
+        bad = ~finite & ~allowed[None, :]
+        if bad.any():
+            cols = sorted({self.meta.obs_names[j] for j in np.nonzero(bad)[1]})
+            raise ValueError(
+                f"authored model {self.name!r}: observables {cols} have missing/non-finite values but are not "
+                f"declared in missing_observables."
+            )
+        if not self.missing_on:
+            return None
+        return finite.astype(np.int64)
+
     def stan_data(self, df) -> dict:
         """The generic template's ``data`` block from the model-ready
         DataFrame (``T``, ``yobs``, ``x`` when k > 0, ``xi00``, ``P00``,
-        the SV anchors)."""
+        the SV anchors; E7: ``obs_mask`` for a missing-data model, with
+        every missing ``yobs`` entry written as 0.0 -- never read by the
+        filter, and no NaN crosses the CmdStan JSON boundary)."""
         series = self.series_arrays(df)
         yobs, x = self.regressors(series)
         xi00, P00 = self.initial_state(series)
+        mask = self.obs_mask(yobs)
+        if not np.all(np.isfinite(x)):
+            raise ValueError(f"authored model {self.name!r}: the regressor matrix has missing values; exogenous series must be complete.")
         data = {"T": int(yobs.shape[0]), "yobs": yobs}
+        if mask is not None:
+            from macrotoolkit.smoother import zero_masked
+
+            data["yobs"] = zero_masked(yobs, mask)
+            data["obs_mask"] = mask
         if self.meta.n_state > 0:  # n == 0 (S8 E0): the template builds the zero-size objects in transformed data
             data["xi00"], data["P00"] = xi00, P00
         if x.shape[1] > 0:
@@ -483,6 +525,12 @@ class CompiledModel:
                     )
             elif dist == "half_normal":
                 out[name] = float(abs(rng.normal(0.0, entry["sd"])))
+            elif dist == "inv_gamma":
+                # E7/IG: sigma^2 ~ IG(alpha, beta) (df/mode -> alpha/beta,
+                # specs/schema/authored.py::inv_gamma_alpha_beta); the
+                # parameter is the sd. IG(a, b) = b / Gamma(a, 1).
+                a, b = inv_gamma_alpha_beta(entry["df"], entry["mode"])
+                out[name] = float(np.sqrt(b / rng.gamma(a)))
             elif dist == "beta":
                 out[name] = float(rng.beta(entry["a"], entry["b"]))
             else:  # pragma: no cover -- the schema's Prior union
