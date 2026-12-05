@@ -312,3 +312,91 @@ def test_end_to_end_fit_with_a_block(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="correlated state-shock block"):
         irf_array_from_draws(irf)
     irf_array_from_draws(irf, shocks=["e1", "e2"])
+
+
+# ---------------------------------------------------------------------------
+# 5. Owner's added requirement (5 Dec 2026): Primiceri's (df, scale) form, and
+#    the block as the coefficient-drift prior of a TVP-VAR with SV
+# ---------------------------------------------------------------------------
+
+
+def test_scale_form_is_the_mode_form_with_S_given() -> None:
+    """``{df, scale: S}`` stamps ``inv_wishart(df, S)`` with S as given and
+    samples exactly as ``{df, mode: S / (df + p + 1)}`` would when that
+    division round-trips; exactly one of mode / scale."""
+    from macrotoolkit.authoring.compile import compile_model
+    from macrotoolkit.authoring.stan import _prior_stmt
+    from specs.schema.authored import AuthoredOptions, inv_wishart_scale_of
+
+    df, mode = 8.0, [[0.04, 0.02], [0.02, 0.04]]
+    S = [[v * (df + 3.0) for v in row] for row in mode]
+    o = tr2_options()
+    o["shock_blocks"]["Sig_tr"]["prior"] = {"dist": "inv_wishart", "df": df, "scale": S}
+    a = AuthoredOptions.model_validate(o)
+    assert a.model_dump(mode="json")["shock_blocks"]["Sig_tr"]["prior"] == {"dist": "inv_wishart", "df": df, "scale": S}
+    assert a.prior_table()["Sig_tr"] == {"dist": "inv_wishart", "df": df, "scale": S}
+    assert inv_wishart_scale_of(a.prior_table()["Sig_tr"]) == S == inv_wishart_scale_of({"df": df, "mode": mode})
+    assert _prior_stmt("Sig_tr", a.prior_table()["Sig_tr"]).startswith(f"Sig_tr ~ inv_wishart(8.0, {S!r});".replace("], [", "], ["))
+    c_scale, c_mode = compile_model(o), compile_model(tr2_options())
+    p1 = c_scale.sample_prior_params(c_scale.resolve_priors({}), np.random.default_rng(3))
+    p2 = c_mode.sample_prior_params(c_mode.resolve_priors({}), np.random.default_rng(3))
+    assert p1 == p2
+    assert c_scale.resolve_priors({"Sig_tr": {"scale": [1.0, 2.0]}})["Sig_tr"]["scale"] == [1.0, 2.0]
+    with pytest.raises(ValueError, match="unknown field"):
+        c_scale.resolve_priors({"Sig_tr": {"mode": [1.0, 2.0]}})
+    o["shock_blocks"]["Sig_tr"]["prior"]["mode"] = mode
+    with pytest.raises(ValueError, match="exactly one of 'mode'"):
+        AuthoredOptions.model_validate(o)
+
+
+def test_tvp_var_drift_block_with_sv_compiles_and_renders() -> None:
+    """The drift shocks of ALL coefficient states of an authored TVP-VAR in
+    one block (they are state shocks, mostly coefficient-only), alongside
+    SV on the observation shocks."""
+    from e8_models import tvp_var_sv_iw
+    from macrotoolkit.authoring.compile import compile_model
+    from macrotoolkit.render import render_stan_source
+    from macrotoolkit.run import build_render_context
+    from specs.schema import get_family
+
+    o = tvp_var_sv_iw()
+    c = compile_model(o)
+    assert len(c.blocks["Q_drift"]) == 6 and set(c.meta.coefficient_shocks) < set(c.blocks["Q_drift"])
+    assert c.sv_shocks == ("e_y", "e_pi") and c.has_data_loadings
+    src = render_stan_source(get_family("authored").template, build_render_context(authored_spec(o, observables=("y", "pi"))))
+    assert "cov_matrix[6] Q_drift;" in src and "Q_drift ~ inv_wishart(10.0," in src and "array[T] matrix[2, 2] Rt;" in src
+
+
+def test_g1_tvp_var_drift_block_with_sv_stan_vs_python() -> None:
+    """G1's shape on the TVP-VAR drift block with SV observation shocks
+    (data-dependent loadings Z_t, R_t path, 6x6 block): 25 prior points of
+    the production mirror declaration, gate 1e-8 (added for the owner's
+    5 Dec 2026 requirement; not part of the pre-registered E8 set)."""
+    import pandas as pd
+
+    from e8_models import tvp_var_sv_iw
+    from macrotoolkit.authoring.compile import compile_model as compile_authored
+    from macrotoolkit.authoring.family import mirror_points
+    from macrotoolkit.authoring.validation import simulate_dataset
+    from macrotoolkit.qc import stan_kf_loglik_at_points
+    from macrotoolkit.render import compile_model, render_stan_source
+    from macrotoolkit.run import build_render_context
+    from specs.schema import get_family
+
+    o = tvp_var_sv_iw()
+    c = compile_authored(o)
+    rng = np.random.default_rng(20261415)
+    params = c.sample_prior_params(c.resolve_priors({}), rng, {f"mu_h0_{s}": -1.0 for s in c.sv_shocks})
+    n = c.meta.n_state
+    xi00 = np.array([0.0, 0.5, 0.0, 0.0, 0.0, 0.5])[:n]
+    ds = simulate_dataset(c, params, rng, 80, xi00=xi00, P00=0.01 * np.eye(n))
+    df = pd.DataFrame({"date": pd.period_range("2000Q1", periods=80, freq="Q").to_timestamp(), "y": ds["y"], "pi": ds["pi"]})
+    spec = authored_spec(o, observables=("y", "pi"))
+    stan_data = c.stan_data(df)
+    points = list(mirror_points(spec, stan_data, 25, np.random.default_rng(20261416)))
+    model, _ = compile_model(render_stan_source(get_family("authored").template, build_render_context(spec)))
+    stan_vals = stan_kf_loglik_at_points(model, stan_data, points, seed=20261416)
+    py = np.array([p.loglik_python for p in points])
+    diff = np.abs(stan_vals - py)
+    print(f"E8 G1 TVP-VAR drift block + SV: max |Stan - Python| = {diff.max():.3e} over 25 points")
+    assert np.all(np.isfinite(py)) and diff.max() < 1e-8

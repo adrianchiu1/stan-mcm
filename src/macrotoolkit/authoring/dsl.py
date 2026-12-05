@@ -46,17 +46,25 @@ def inv_gamma(df: float, mode: float) -> dict:
     return {"dist": "inv_gamma", "df": float(df), "mode": float(mode)}
 
 
-def inv_wishart(df: float, mode) -> dict:
+def _matrix_or_diag(m):
+    if m and isinstance(m[0], (list, tuple)):
+        return [[float(v) for v in row] for row in m]
+    return [float(v) for v in m]
+
+
+def inv_wishart(df: float, mode=None, *, scale=None) -> dict:
     """E8: an inverse-Wishart prior on a shock block's covariance matrix,
     given as degrees of freedom and the MODE matrix -- a list of variances
     (a diagonal mode) or a list of rows (a full symmetric positive-definite
     mode). Stan ``inv_wishart(df, mode * (df + p + 1))``, the Del Negro et
-    al. package's convention (``specs/schema/authored.py::InvWishartPrior``)."""
-    if mode and isinstance(mode[0], (list, tuple)):
-        m = [[float(v) for v in row] for row in mode]
-    else:
-        m = [float(v) for v in mode]
-    return {"dist": "inv_wishart", "df": float(df), "mode": m}
+    al. package's convention (``specs/schema/authored.py::InvWishartPrior``).
+    Or ``scale=S`` instead of ``mode`` (Primiceri's ``IW(S, df)`` form:
+    Stan ``inv_wishart(df, S)`` with S as given, mode ``S / (df + p + 1)``)."""
+    if (mode is None) == (scale is None):
+        raise ValueError("inv_wishart takes exactly one of mode or scale=.")
+    if scale is not None:
+        return {"dist": "inv_wishart", "df": float(df), "scale": _matrix_or_diag(scale)}
+    return {"dist": "inv_wishart", "df": float(df), "mode": _matrix_or_diag(mode)}
 
 
 def shock_block(shocks: list[str], prior: dict) -> dict:

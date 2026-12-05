@@ -131,3 +131,45 @@ def tr2_options() -> dict:
         shock_blocks={"Sig_tr": au.shock_block(["eta1", "eta2"], au.inv_wishart(8, [[0.04, 0.02], [0.02, 0.04]]))},
         initial_state={"tau1": au.init(0.0, 2.0), "tau2": au.init(0.0, 2.0)},
     ).to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Owner's added requirement (5 Dec 2026): the IW block as the coefficient-drift
+# prior of a TVP-VAR (Primiceri 2005's Q ~ IW(k_Q^2 tau V(B_OLS), tau)).
+# ---------------------------------------------------------------------------
+
+
+def drift_block(options: dict, block: str, prior: dict, members: list[str] | None = None) -> dict:
+    """Put the drift shocks of an authored TVP model (every state shock, by
+    default, in equation order) into ONE correlated block under ``prior``,
+    and drop the per-shock scale parameters they used (when nothing else
+    uses them). Other shocks (e.g. SV observation shocks) are untouched."""
+    from specs.schema.authored import AuthoredOptions
+
+    o = AuthoredOptions.model_validate(options)
+    if members is None:
+        members = list(o.structure.state_shocks)
+    out = o.model_dump(mode="json")
+    used_before = {out["shocks"][s]["sd"] for s in members if out["shocks"][s].get("sd")}
+    for s in members:
+        out["shocks"][s] = {"block": block}
+    still = {d.get("sd") for d in out["shocks"].values() if d.get("sd")}
+    for p in used_before - still:
+        out["parameters"].pop(p, None)
+    out["shock_blocks"] = {block: {"shocks": members, "prior": prior}}
+    return out
+
+
+def tvp_var_sv_iw(df: float = 10.0, scale_diag: float = 1e-3) -> dict:
+    """The S9 TVP-VAR (2 variables, VAR(1) with constants: 6 coefficient
+    states) with SV observation shocks and the 6 drift shocks in one block
+    under Primiceri's (df, scale) form."""
+    from macrotoolkit import authoring as au
+    from s9_models import tvp_var
+
+    base = tvp_var(("y", "pi"), 1).to_dict()
+    for yi in ("y", "pi"):
+        base["shocks"][f"e_{yi}"] = au.sv(sigma_h=0.2, mu_h0=-1.0)
+        base["parameters"].pop(f"s_{yi}")
+    base["name"] = "tvp_var_sv_iw"
+    return drift_block(base, "Q_drift", au.inv_wishart(df, scale=[scale_diag] * 6))

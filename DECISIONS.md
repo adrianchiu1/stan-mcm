@@ -3,6 +3,56 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E8 addendum: Primiceri's (df, scale) form and the
+  TVP-VAR drift block (owner's added requirement of 5 December 2026,
+  relayed by the coordinator; recorded before its Stan runs).** The
+  owner wants to try the IW block as the coefficient-drift prior of a
+  TVP-VAR, Primiceri (2005): Q ~ IW(k_Q^2 * tau * V(B_OLS), tau).
+  (1) **Expressible as designed.** The drift shocks `eta_b_*`/`eta_c_*` of
+  the coefficient states are STATE shocks (most of them S9
+  "coefficient-only" shocks), so `{block: Q_drift}` on all of them plus
+  `shock_blocks.Q_drift` works, alongside SV on the observation shocks
+  (block members only may not carry SV). Nothing in the declaration
+  grammar had to change. Helper for tests and the feasibility fit:
+  `tests/e8_models.py::drift_block` (moves every state shock of a model
+  into one block and drops the now-unused scale parameters).
+  (2) **Both forms accepted (chosen over a documented conversion).** An
+  `inv_wishart` prior now gives exactly one of `mode` (the Del Negro form,
+  S = mode * (df + p + 1)) or `scale` (Primiceri's IW(S, df) form, S as
+  given; its mode is S / (df + p + 1), stated in the docstring). Why both:
+  Primiceri's prior is stated as a scale built from a training-sample
+  covariance, and a conversion by hand would put a division by (df + p +
+  1) into every user's spec; the stamp then shows the S the paper states.
+  The form not used is omitted from the serialization (mode-form specs are
+  unchanged), the form is structure (a `priors:` override may change only
+  the fields of the declared form), and Stan's `inv_wishart(nu, S)` has
+  the same convention as Primiceri's IW(S, nu) (density proportional to
+  |Q|^-(nu+p+1)/2 exp(-tr(S Q^-1)/2)). Primiceri's df for Q is tau (the
+  training-sample length, 40 in the paper) -- from memory of the paper,
+  NOT checked against the primary source in this session (no copy is in
+  this repository); the coordinator's note says "df = tau + 1... check".
+  The owner should confirm before relying on it. Tested: the scale form
+  with S = mode * (df + p + 1) samples identically to the mode form
+  (same seed, same draws) and stamps S as given.
+  (3) **G1 on a TVP-VAR drift block with SV** (added, not part of the
+  pre-registered set): the S9 TVP-VAR (2 variables, VAR(1) with
+  constants, 6 coefficient states, data-dependent loadings Z_t) with SV on
+  both observation shocks and the 6 drift shocks in one block (scale form,
+  df 10, diagonal scale 1e-3); 25 prior points, production mirror
+  declaration, gate 1e-8.
+  (4) **One feasibility fit, decides nothing:** the LE2 US pilot spec
+  (`le2wt/runs/_pilot/LE2/US/spec_short.yaml`, data
+  `mtk_run_230a98f09e0f/data.snapshot.csv`) with its 21 per-coefficient
+  half-normal drift scales replaced by one 21 x 21 block, IW(df = tau =
+  40, scale = k_Q^2 * tau * V(B_OLS)), k_Q = 0.01. V(B_OLS) is built from
+  the pilot's `training_ols.json`, which stores only the coefficients'
+  standard errors: V is therefore DIAGONAL (the training OLS was equation
+  by equation on the recursive form, so even the full OLS output would be
+  block-diagonal by equation; the within-equation covariances are not
+  stored). Pilot sampler (2 chains x 300/300, seed 20261205). Script and
+  outputs in the session scratchpad (`le2_iw_feas/`), not committed
+  anywhere.
+
 - **2026-12-05 — E8: correlated state-shock blocks with a joint
   inverse-Wishart (df, mode) prior, and the truncated-normal prior on
   authored shock scales: design, gates, and the pre-registered

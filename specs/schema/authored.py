@@ -199,57 +199,95 @@ def inv_wishart_scale(df: float, mode) -> list[list[float]]:
     return [[v * c for v in row] for row in M]
 
 
+def inv_wishart_scale_of(entry) -> list[list[float]]:
+    """``S`` of Stan's ``inv_wishart(df, S)`` from a prior entry in either
+    form: ``{df, mode}`` (S = mode * (df + p + 1), :func:`inv_wishart_scale`)
+    or Primiceri's ``{df, scale}`` (S given directly; its mode is
+    ``S / (df + p + 1)``)."""
+    if entry.get("scale") is not None:
+        return inv_wishart_mode_matrix(entry["scale"])
+    return inv_wishart_scale(entry["df"], entry["mode"])
+
+
 class InvWishartPrior(BaseModel):
-    """``inv_wishart(df, mode)`` on the covariance matrix of a shock block
-    (E8, DECISIONS.md 2026-12-05): IW_p(df, S) with ``S = mode * (df + p +
-    1)`` (:func:`inv_wishart_scale`), so ``mode`` is exactly the density's
-    mode. ``mode`` is a length-p vector of positive variances (a diagonal
-    mode) or a symmetric positive-definite p x p matrix; ``df > p - 1``.
-    The p = 1 case is the ``inv_gamma(df, mode)`` prior on that variance."""
+    """``inv_wishart`` on the covariance matrix of a shock block (E8,
+    DECISIONS.md 2026-12-05), in exactly one of two forms:
+
+    - ``{df, mode}`` (the Del Negro et al. package's): IW_p(df, S) with ``S
+      = mode * (df + p + 1)`` (:func:`inv_wishart_scale`), so ``mode`` is
+      exactly the density's mode;
+    - ``{df, scale}`` (Primiceri 2005's ``IW(S, df)``, e.g. ``S = k_Q^2 *
+      tau * V(B_OLS)``, ``df = tau``): ``S`` given directly; the implied
+      mode is ``S / (df + p + 1)``.
+
+    ``mode``/``scale`` is a length-p vector of positive numbers (a diagonal)
+    or a symmetric positive-definite p x p matrix; ``df > p - 1``. The p = 1
+    mode form is the ``inv_gamma(df, mode)`` prior on that variance. The
+    form not used is omitted from the serialization."""
 
     model_config = ConfigDict(extra="forbid")
 
     dist: Literal["inv_wishart"]
     df: float = Field(gt=0)
-    mode: Union[list[float], list[list[float]]] = Field(min_length=1)
+    mode: Union[list[float], list[list[float]], None] = None
+    scale: Union[list[float], list[list[float]], None] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unused_form(self, handler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for k in ("mode", "scale"):
+                if data.get(k) is None:
+                    data.pop(k, None)
+        return data
 
     @model_validator(mode="after")
     def _shape(self) -> "InvWishartPrior":
-        validate_inv_wishart(self.df, self.mode)
+        if (self.mode is None) == (self.scale is None):
+            raise ValueError("an inv_wishart prior gives exactly one of 'mode' (the Del Negro form) or 'scale' (Primiceri's IW(S, df) form).")
+        validate_inv_wishart(self.df, self.matrix, what=self.form)
         return self
 
     @property
+    def form(self) -> str:
+        return "mode" if self.mode is not None else "scale"
+
+    @property
+    def matrix(self):
+        return self.mode if self.mode is not None else self.scale
+
+    @property
     def p(self) -> int:
-        return len(self.mode)
+        return len(self.matrix)
 
 
-def validate_inv_wishart(df, mode, p: int | None = None, where: str = "inv_wishart prior") -> None:
-    """Shape / support rules for (df, mode); ``p`` (when given) is the block
-    size the mode must match."""
+def validate_inv_wishart(df, mode, p: int | None = None, where: str = "inv_wishart prior", what: str = "mode") -> None:
+    """Shape / support rules for (df, mode) -- or (df, scale) with ``what =
+    "scale"``; ``p`` (when given) is the block size the matrix must match."""
     import math
 
     if not isinstance(mode, (list, tuple)) or not mode:
-        raise ValueError(f"{where}: mode must be a non-empty list (a diagonal) or a list of rows (a matrix); got {mode!r}.")
+        raise ValueError(f"{where}: {what} must be a non-empty list (a diagonal) or a list of rows (a matrix); got {mode!r}.")
     is_matrix = isinstance(mode[0], (list, tuple))
     if is_matrix:
         q = len(mode)
         if any(not isinstance(r, (list, tuple)) or len(r) != q for r in mode):
-            raise ValueError(f"{where}: a matrix mode must be square (a list of {q} rows of {q} numbers); got {mode!r}.")
+            raise ValueError(f"{where}: a matrix {what} must be square (a list of {q} rows of {q} numbers); got {mode!r}.")
         M = [[float(v) for v in r] for r in mode]
         if any(not math.isfinite(v) for r in M for v in r):
-            raise ValueError(f"{where}: mode entries must be finite; got {mode!r}.")
+            raise ValueError(f"{where}: {what} entries must be finite; got {mode!r}.")
         if any(M[i][j] != M[j][i] for i in range(q) for j in range(i)):
-            raise ValueError(f"{where}: a matrix mode must be exactly symmetric; got {mode!r}.")
+            raise ValueError(f"{where}: a matrix {what} must be exactly symmetric; got {mode!r}.")
         if _cholesky(M) is None:
-            raise ValueError(f"{where}: the mode matrix must be positive definite; got {mode!r}.")
+            raise ValueError(f"{where}: the {what} matrix must be positive definite; got {mode!r}.")
     else:
         q = len(mode)
         if any(isinstance(v, (list, tuple)) for v in mode):
-            raise ValueError(f"{where}: mode mixes numbers and rows; got {mode!r}.")
+            raise ValueError(f"{where}: {what} mixes numbers and rows; got {mode!r}.")
         if any(not (math.isfinite(float(v)) and float(v) > 0.0) for v in mode):
-            raise ValueError(f"{where}: a diagonal mode needs finite variances > 0; got {mode!r}.")
+            raise ValueError(f"{where}: a diagonal {what} needs finite variances > 0; got {mode!r}.")
     if p is not None and q != p:
-        raise ValueError(f"{where}: the mode is {q} x {q} but the block has {p} shocks.")
+        raise ValueError(f"{where}: the {what} is {q} x {q} but the block has {p} shocks.")
     if not float(df) > q - 1:
         raise ValueError(f"{where}: df must exceed p - 1 = {q - 1} (the inverse-Wishart's support); got df={df}.")
 
@@ -504,7 +542,8 @@ class AuthoredOptions(BaseModel):
                 )
         # E8: each block's inverse-Wishart mode matches the block size.
         for b, blk in self.shock_blocks.items():
-            validate_inv_wishart(blk.prior.df, blk.prior.mode, p=len(blk.shocks), where=f"model.options.shock_blocks[{b!r}].prior")
+            validate_inv_wishart(blk.prior.df, blk.prior.matrix, p=len(blk.shocks), where=f"model.options.shock_blocks[{b!r}].prior",
+                                 what=blk.prior.form)
         # E7: missing observables -- observables only, not fed back as regressors, not SV anchors.
         if len(set(self.missing_observables)) != len(self.missing_observables):
             raise ValueError(f"model.options.missing_observables lists a name twice: {self.missing_observables}.")

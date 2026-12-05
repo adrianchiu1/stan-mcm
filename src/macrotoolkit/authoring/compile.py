@@ -42,7 +42,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from macrotoolkit.families.base import Const, ExogLag, ObsLag, ObsLagMean, StateSpaceMeta
-from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, inv_gamma_alpha_beta, inv_wishart_scale, validate_inv_wishart
+from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, inv_gamma_alpha_beta, inv_wishart_scale_of, validate_inv_wishart
 from specs.schema.authored_structure import CONST_STATE, ModelStructure
 from specs.schema.equations import Expr, Num, evaluate
 
@@ -600,7 +600,8 @@ class CompiledModel:
                 raise ValueError(f"priors[{name!r}]: the distribution family ({priors[name]['dist']!r}) is structure, not an overridable field.")
             if merged.get("dist") == "inv_wishart":  # E8: re-validate an overridden (df, mode)
                 try:
-                    validate_inv_wishart(merged["df"], merged["mode"], p=len(self.blocks[name]), where=f"priors[{name!r}]")
+                    what = "scale" if merged.get("scale") is not None else "mode"
+                    validate_inv_wishart(merged["df"], merged[what], p=len(self.blocks[name]), where=f"priors[{name!r}]", what=what)
                 except ValueError as exc:
                     raise ValueError(str(exc)) from None
             priors[name] = merged
@@ -644,7 +645,7 @@ class CompiledModel:
         # carried as its flat keys (CompiledModel.block_keys).
         for b in self.blocks:
             entry = priors[b]
-            S = np.asarray(inv_wishart_scale(entry["df"], entry["mode"]), dtype=np.float64)
+            S = np.asarray(inv_wishart_scale_of(entry), dtype=np.float64)
             out.update(self.block_params(b, draw_inv_wishart(float(entry["df"]), S, rng)))
         for shock in self.sv_shocks:
             key = f"mu_h0_{shock}"

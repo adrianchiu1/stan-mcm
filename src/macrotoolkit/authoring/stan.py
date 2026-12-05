@@ -153,10 +153,12 @@ def _prior_stmt(name: str, entry: dict) -> str:
         # E8: IW_p(df, S) on the block's covariance matrix, S = mode * (df +
         # p + 1) (specs/schema/authored.py::inv_wishart_scale) -- the density's
         # mode is `mode`. The prior is on the declared cov_matrix: no Jacobian.
-        from specs.schema.authored import inv_wishart_scale
+        from specs.schema.authored import inv_wishart_scale_of
 
-        S = inv_wishart_scale(entry["df"], entry["mode"])
+        S = inv_wishart_scale_of(entry)
         lit = "[" + ", ".join("[" + ", ".join(_fmt_num(v) for v in row) + "]" for row in S) + "]"
+        if entry.get("scale") is not None:  # Primiceri's (df, scale) form: S as given
+            return f"{name} ~ inv_wishart({_fmt_num(entry['df'])}, {lit});  // IW(df={_fmt_num(entry['df'])}, scale S as given)"
         mode = entry["mode"]
         mode_txt = (
             "[" + ", ".join("[" + ", ".join(_fmt_num(v) for v in row) + "]" for row in mode) + "]"
