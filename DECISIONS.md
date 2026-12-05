@@ -3,6 +3,32 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E8 feasibility fit (LE2 US pilot, 21 x 21 IW drift block),
+  result. Decides nothing.** Design as in the addendum below, item (4);
+  run hash 5ac9ced22c0d, verdict FAIL. Wall time 9,564 s against the
+  pilot's 5,050 s; five small fits from another agent shared the CPU from
+  16:04 to 16:13 UTC (about 9 min of the run). Mirror check passed (max
+  abs 1.4e-8 at |ll| ~ 9e4, rel 1.5e-13). Sampler: 250 divergences (all
+  chain 1), 350 max-treedepth hits (chain 2 at depth 10 throughout),
+  E-BFMI 0.00 / 0.03, R-hat max 3.70, bulk ESS min 2.2. Chain 1 is stuck:
+  adapted step size 1.9e-16, mean lp -7.4e9. Chain 2 adapted to step
+  3.8e-4. Drift-scale posteriors sit 46x to 16,000x above the prior
+  median sd (posterior median sd 0.2 to 5, prior 3e-4 to 2.5e-2; the
+  pilot's half-normal posteriors are 1e-3 to 1.5e-2), and every
+  posterior median lies at prior CDF 1.000. With R-hat 3.7 and ESS 2 this
+  is non-convergence, NOT evidence that the data move the drift scales.
+  Diagnosis (not acted on): the production fit path passes no inits, so
+  Stan initializes the 21 x 21 `cov_matrix` uniform(-2, 2) on the
+  unconstrained scale, i.e. variances of order e^{+-4}, 1e4 to 1e8 times
+  the prior scale (diag S = 4e-3 * se^2); a diagonal metric cannot adapt
+  across that range in 300 warmup draws, and the dense IW geometry with
+  variances spanning 1e-7 to 6e-4 is badly scaled. Options for the owner:
+  (a) inits for blocks drawn from the IW prior (a change to the shared
+  run path); (b) a non-centred Bartlett parameterization scaled by
+  sqrt(diag S) inside the template; (c) longer warmup / dense metric;
+  (d) keep per-coefficient drift priors for LE2 and use the block only
+  where p is small. No second fit was run.
+
 - **2026-12-05 — E8 gate results (run after the two entries below were
   recorded; nothing in the pre-registered designs changed after a run).**
   Identity: every committed example spec renders, serializes and hashes
