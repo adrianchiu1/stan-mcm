@@ -3,6 +3,182 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E8: correlated state-shock blocks with a joint
+  inverse-Wishart (df, mode) prior, and the truncated-normal prior on
+  authored shock scales: design, gates, and the pre-registered
+  recovery/SBC designs (recorded and committed BEFORE any Stan run).**
+  Owner's ruling of 5 December 2026 on the three questions left open by
+  E7: "Yes to all 3" -- (1) a way to declare a block of state shocks with
+  a full covariance matrix; (2) offer both a joint IW prior on a block and
+  the per-variance priors outside it; (3) the truncated-normal prior on
+  shock scales, matching lw_sv's commit 9532a6f (branch
+  `claude/lw-sv-hlw-match`, owned by another session; read, not merged).
+  What is decided, and why:
+  (1) **Grammar.** A new top-level option `model.options.shock_blocks`,
+  a mapping `block name -> {shocks: [..], prior: {dist: inv_wishart, df,
+  mode}}`; each member shock is declared in `shocks:` as `{block: <block
+  name>}` (a shock now declares exactly one of `sd`, `sv`, `block`; the two
+  declarations must agree exactly, so `shocks:` stays the complete list of
+  shocks and the block's `shocks:` list fixes the matrix ORDER, which a
+  mapping's key order could not: the canonical hash sorts keys). YAML:
+
+      shocks: {eta1: {block: Sig_tr}, eta2: {block: Sig_tr}, e1: {sd: s1}}
+      shock_blocks:
+        Sig_tr:
+          shocks: [eta1, eta2]
+          prior: {dist: inv_wishart, df: 8, mode: [[0.04, 0.02], [0.02, 0.04]]}
+
+  DSL: `au.block("Sig_tr")` for a member, `au.shock_block([..],
+  au.inv_wishart(df, mode))` for the block, `au.Model(..., shock_blocks=)`.
+  Rules (parse time): members are STATE shocks (a measurement shock in a
+  block -- a correlated `R` -- is rejected, not requested); a shock is in
+  at most one block; no SV on a member (multivariate SV is not built); a
+  block of size 1 is allowed (it is the IG prior with the variance, not
+  the sd, as the sampled parameter); the block name is a Stan identifier
+  (checked against parameters, reserved names and the generated-quantity
+  names below). An EMPTY `shock_blocks` is omitted from the
+  serialization, so every pre-E8 spec keeps its canonical form, rendered
+  program and run id (pinned below).
+  (2) **The prior.** `{dist: inv_wishart, df, mode}` is IW_p(df, S) with
+  `S = mode * (df + p + 1)`, the Del Negro et al. package's "from mode to
+  scale" (`CovarianceDraw.m`, read for E7 and recorded there), so the
+  density's mode is exactly `mode`. `mode` is a length-p vector (a
+  diagonal mode) or a symmetric positive-definite p x p matrix; `df > p -
+  1` (Stan's `inv_wishart` support). For p = 1 it is IG(df/2,
+  mode*(df+2)/2) -- the existing `inv_gamma` mapping (tested). `df` and
+  `mode` are overridable prior fields under `priors.<block>` (a mode
+  override is re-validated for shape and positive-definiteness); the
+  family is structure. Shocks outside a block keep the per-sd priors
+  (half_normal, inv_gamma, and the truncated normal of (4)).
+  (3) **Stan.** A block renders as `cov_matrix[p] <block>;` with
+  `<block> ~ inv_wishart(df, S);` (S printed as a matrix literal, repr
+  precision; no Jacobian: the prior is on the declared parameter). `Q`'s
+  entries add, per block, `sum_{a,b} B[i,a] B[j,b] <block>[a, b]` (one
+  term per ordered member pair with a non-zero product, in member order;
+  `CompiledModel.build_Q` accumulates the identical terms in the identical
+  order) next to the orthogonal shocks' `coef * square(sd)` /
+  `exp(h[t])` terms, so a block composes with the S6 `Q_t` path. A
+  generated-quantities block (only in block renders) reports `sd_<shock>`
+  and `corr_<shockA>_<shockB>` per block, so the run report's scalar
+  parameter table shows them. Nothing is added to
+  `functions/kalman_loglik_tv.stan` or any existing text: a render
+  without blocks is byte-identical, so no run is re-identified.
+  (4) **Truncated normal on shock scales (finding).** The authored family
+  already has a normal prior with optional `lower`/`upper` truncation
+  (S7, carried by the parameter constraint), but NOT on a shock's `sd`:
+  `SCALE_PRIORS` admitted only half_normal and inv_gamma. 9532a6f's
+  definition (lw_sv): `{dist: normal, mu, sd}` with an optional `lower`
+  that must be 0, no other field; Stan `real<lower=0> s; s ~ normal(mu,
+  sd);` (the constraint carries the truncation; the normalising constant
+  is a constant); the Python sampler draws by rejection on `s > 0`. The
+  authored option is made to agree: a shock `sd` parameter may carry
+  `{dist: normal, mu, sd, lower: 0}`; `lower` may be omitted and is then
+  set to 0 (the canonical form spells it), any other `lower` or any
+  `upper` is an error. The stamped statement and the sampler are the
+  existing normal ones, which are 9532a6f's. One difference remains by
+  design: in lw_sv the switch from half_normal is a per-run prior
+  override; in the authored family the distribution is part of the model
+  definition (the authored rule since S7), and `mu`/`sd` stay overridable.
+  (5) **Python mirror.** The filter, RTS and DK smoothers are dense and
+  already take a full `Q` (lw_sv's `Q[0, 3]` has always been off-diagonal;
+  the DK plus path uses an eigen square root); unchanged. A block's
+  entries travel through every scalar-keyed consumer as the flat keys
+  `<block>[a,b]` (1-based, upper triangle incl. the diagonal) in
+  `sample_prior_params` and per-draw parameter dicts; `build_Q` rebuilds
+  the matrix from them. The prior sampler draws Sigma by Bartlett: `W =
+  L A A' L'` with `L = chol(S^-1)`, `A_ii = sqrt(chi^2_{df-i})`, `A_ij ~
+  N(0, 1)` below the diagonal, `Sigma = W^-1`. RNG streams of models
+  without blocks are unchanged.
+  (6) **Output layer.** Shock recovery and the historical decomposition
+  need no change (the loadings recover each shock; the bars add up
+  whatever the shocks' covariance). Forward simulation (fan charts, prior
+  predictive, the SBC simulator) draws a block jointly, `chol(Sigma) z`,
+  when its first member is reached in `state_shocks` order
+  (`RandomWalkLogVarianceStateNoise(blocks=...)`; the default draws
+  exactly as before). IRFs of a block member are the one-sd impulse in
+  that shock alone (sd = sqrt(Sigma[a, a])), NOT orthogonalised; the
+  report says so. Waggoner-Zha conditional forecasts need orthogonal
+  structural shocks and are REFUSED for a model with a block, with that
+  reason.
+  (7) **Alternatives the owner may prefer (not built).** (a) An LKJ prior
+  on the block's correlation matrix with separate per-sd priors
+  (half_normal / inv_gamma / truncated normal) -- Stan's idiomatic
+  separation-strategy prior; not the Del Negro package's. (b) Declaring
+  the block as a matrix-valued entry under `parameters:` instead of
+  `shock_blocks:`, or listing members only in the block. (c) Cholesky-
+  orthogonalised IRFs within a block in the declared member order (and
+  then conditional forecasts on those orthogonalised shocks). (d)
+  Correlated MEASUREMENT shocks (a block in `R`) and blocks across state
+  and measurement shocks. (e) Multivariate SV on a block.
+  (8) **Gates (pre-registered; tests `tests/test_e8_iw_block.py`,
+  `tests/test_e8_iw_prior.py`, `tests/test_e8_recovery.py`).**
+  *Identity:* every committed example spec renders, serializes and hashes
+  to its pinned run id (`tests/fixtures/render/pre_e7_example_identities.json`,
+  unchanged by E7 and still binding) -- run before and after the edits.
+  *G1 with a correlated block:* two authored models through the
+  PRODUCTION template -- `e8_g1_a` (states tau1, tau2 random walks and an
+  AR(1) cycle c; y1 = tau1 + c + e1, y2 = tau2 + b*c + e2, y3 =
+  0.5*tau1 + 0.5*tau2 + e3; block (eta1, eta2) IW(df 6, full 2x2 mode);
+  e2's sd under the truncated normal, e3's under inv_gamma) and `e8_g1_b`
+  (a 3x3 block (eta1, eta2, eta3) with eta1 loading two states at
+  coefficients 1 and 2, IW(df 10, full 3x3 mode), plus an SV state shock,
+  so the block terms enter the `Q_t` path) -- each in a complete-data
+  render AND a `missing_observables` render with a fixed mask (about 15%
+  scattered, a stretch of one series, one fully missing period); T = 80,
+  data simulated from the model at a prior draw (seed 20261405); 25 prior
+  points per render through the production mirror declaration
+  (`authored.family.mirror_points`), Stan's `kf_loglik` at the same inits
+  (`qc.stan_kf_loglik_at_points`). PASS: max |Stan - Python| < 1e-8 at
+  every one of the 100 points. Python side: `build_Q` equals the dense
+  `B_orth diag(var) B_orth' + B_blk Sigma B_blk'` to 1e-14 (relative) at 50
+  prior points.
+  *Prior checks* at (p, df, mode) = A (1, 10, 0.25), B (2, 10, [0.04,
+  0.01]), C (2, 6, [[1.0, 0.5], [0.5, 2.0]]), D (3, 100, [[0.01, 0.004,
+  -0.002], [0.004, 0.02, 0.0], [-0.002, 0.0, 0.015]]). Analytic: S = mode
+  * (df + p + 1); the analytic IW density's mode is `mode` (the logpdf at
+  `mode` exceeds it at 200 random symmetric perturbations of relative
+  size 1e-3); for p = 1 the scipy IW and IG densities agree to rtol 1e-10
+  and the block's (df, S) equals 2 x the `inv_gamma` (alpha, beta); Stan's
+  `inv_wishart_lpdf` of a 1x1 matrix equals `inv_gamma_lpdf` at 20 points
+  to 1e-12 (one fixed_param run). Python sampler (100,000 draws per case,
+  seed 20261401): (i) each marginal variance Sigma_aa against
+  IG((df-p+1)/2, S_aa/2): quantiles at (0.025, 0.05, 0.25, 0.5, 0.75,
+  0.95, 0.975) within 5 Monte Carlo sd, KS p > 1e-3; (ii) the Wishart
+  moments of W = Sigma^-1: each mean W_ij within 5 MC sd of df*V_ij, V =
+  S^-1, MC variance df(V_ij^2 + V_ii V_jj)/n; (iii) each correlation:
+  two-sample KS against 200,000 `scipy.stats.invwishart` draws (seed
+  20261402), p > 1e-3. Stan side: the STAMPED statement in a prior-only
+  program (`cov_matrix[p] Sigma`), NUTS 4 chains x 1000 warmup / 5000
+  draws, seed 20261403: (i) as above with the bulk ESS in place of n; (ii)
+  the W_ij means within 5 MC sd (analytic sd / sqrt(ESS)); (iii) each
+  correlation's quantiles within 5 MC sd of the 200,000-draw scipy
+  reference quantiles (density at the quantile from a Gaussian KDE of the
+  reference); (iv) a robust mode check for case A only, E7's rule (a
+  kernel-density peak with bandwidth 0.1 analytic IQR, within 0.2 IQR of
+  the mode). For p >= 2 the joint mode is checked analytically, not
+  estimated from draws: a sampled mode in 3 or 6 dimensions is not a
+  robust statistic (E7's lesson in one dimension), and (i)-(iii) pin the
+  sampled law to IW(df, S), whose mode is then the analytic one.
+  Truncated normal: the Python sampler (100,000) and the stamped Stan
+  statement (NUTS 4 x 1000/5000, seed 20261404) against
+  `scipy.stats.truncnorm` quantiles at (mu, sd) = (0.114, 0.02) and (0.1,
+  0.2), within 5 MC sd.
+  *Recovery and SBC (pre-registered; model `e8_tr2`):* y1 = tau1 + e1,
+  y2 = tau2 + e2, tau1 = tau1[-1] + eta1, tau2 = tau2[-1] + eta2; block
+  `Sig_tr` = (eta1, eta2) with IW(df 8, mode [[0.04, 0.02], [0.02,
+  0.04]]); s1, s2 ~ half_normal(0.5); tau1_0, tau2_0 ~ N(0, 2^2);
+  complete data, T = 150; sampler 2 chains x 500/500, adapt_delta 0.95,
+  max_treedepth 12. Scored quantities: Sig_tr[1,1], Sig_tr[1,2],
+  Sig_tr[2,2], corr_eta1_eta2, s1, s2. Recovery: 20 datasets, seed base
+  20261410; PASS = pooled 90%-CI coverage of the six in [0.80, 0.97],
+  each >= 0.6, no |bias t| >= 3 (all six), AND pooled pointwise 90%-band
+  coverage of the TRUE tau1 and tau2 paths (DK draws at 200 thinned
+  posterior draws per dataset) in [0.80, 0.97]. SBC: 100 replications,
+  seed base 20261500, rank_draws 99, rank_bins 10, chi^2 p-floor 0.001
+  on each of the six. Fits run one at a time, detached, logged to the
+  session scratchpad. Results go in the entry that follows once run;
+  nothing above changes after a run.
+
 - **2026-12-05 — E7 gate results (the Stan side; run after the entry
   below was recorded; nothing in the designs changed after a run).**
   G1 with missingness: PASS. Max |Stan - Python| over the 50 systems x
