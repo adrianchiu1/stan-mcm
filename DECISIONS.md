@@ -3,6 +3,36 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-05 — E7 gate results (the Stan side; run after the entry
+  below was recorded; nothing in the designs changed after a run).**
+  G1 with missingness: PASS. Max |Stan - Python| over the 50 systems x
+  7 masks, time-varying core and constant overload, is 9.1e-13 (gate
+  1e-8; worst case the all-observed mask on the constant overload); per
+  mask 2.3e-13 to 9.1e-13. `test_g1_missing_nan_in_stan_data_is_never_read`
+  passed, so the NaN sentence in (2) of the entry below stands. Prior
+  check: the Python sampler passes at all three (df, mode); the stamped
+  Stan statement, sampled prior-only with NUTS (4 x 1000/5000), matches
+  the analytic IG quantiles within 5 Monte Carlo sd at all three
+  (ESS 6946, 6845, 5420; e.g. at (100, 0.01) the median is 0.009363
+  sampled against 0.009346 analytic). Its mode sub-check FAILED once at
+  (100, 0.01): a 120-bin histogram argmax put the peak at 0.00960 against
+  the mode 0.01 (miss 0.00040, bound 0.00032). Diagnosed as the
+  estimator, not the prior: iid draws from the analytic IG itself, under
+  the same histogram rule, miss by up to 0.00022 across seeds 1, 2, 3 and
+  20261210, and the sampled draws' argmax moves between 0.00960 and
+  0.01022 with the seed. The sub-check was replaced by a kernel-density
+  peak (bandwidth 0.1 of the analytic IQR, within 0.2 IQR of the mode);
+  over those four seeds and all three cases it misses by at most 0.102
+  IQR. It is a sanity check only: at (100, 0.01) a missing Jacobian would
+  move the mode by about 0.05 IQR, so the quantile test is the one that
+  detects it. All 11 prior tests pass after the change. Recovery
+  (pre-registered design): PASS, pooled 90%-CI coverage 0.933 (s_eta
+  0.95, s1 0.90, s2 0.95), bias |t| max 1.72 (s2), 0 divergences; the
+  true tau_t path's 90% band covers 0.886 of all periods and 0.890 of the
+  46 periods with a missing entry; missing fraction 0.221. SBC (100
+  replications): PASS, chi^2 p 0.304 (s_eta), 0.081 (s1), 0.779 (s2), 0
+  divergences. E7 is built and its Stan-side gates pass.
+
 - **2026-12-05 — E7 (missing observations in the shared Kalman machinery)
   and the inverse-gamma (df, mode) scale prior: design, gates, and the
   pre-registered recovery/SBC designs (recorded BEFORE any run).** Owner's

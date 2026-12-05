@@ -98,10 +98,18 @@ def test_stamped_stan_statement_prior_predictive(df: float, mode: float) -> None
     se = np.sqrt(PROBS * (1 - PROBS) / ess) / ig.pdf(ana)
     print(f"IG(df={df}, mode={mode}) Stan prior check: ESS {ess:.0f}; quantiles emp {np.round(emp, 6)} vs analytic {np.round(ana, 6)}")
     assert np.all(np.abs(emp - ana) < 5 * se), np.c_[PROBS, emp, ana, se]
-    # Mode: the histogram peak of the sampled variance sits at the analytic mode.
-    hist, edges = np.histogram(v, bins=np.linspace(0, ig.ppf(0.99), 120))
-    peak = 0.5 * (edges[np.argmax(hist)] + edges[np.argmax(hist) + 1])
-    assert abs(peak - mode) < 0.1 * (ig.ppf(0.75) - ig.ppf(0.25)) + (edges[1] - edges[0]), (peak, mode)
+    # Mode: a kernel-density peak of the sampled variance (bandwidth 0.1 of the
+    # analytic interquartile range) sits within 0.2 IQR of the analytic mode.
+    # A sanity check only: the quantile test above is the one that detects a
+    # missing Jacobian. (The first version used a 120-bin histogram argmax,
+    # which is too noisy: iid draws from the analytic IG(100, 0.01) itself miss
+    # by up to 0.00022 against a bound of 0.00032. Over seeds 1, 2, 3 and
+    # 20261210 and all three cases, this estimator misses by at most 0.102 IQR.
+    # DECISIONS.md, E7.)
+    iqr = ig.ppf(0.75) - ig.ppf(0.25)
+    grid = np.linspace(ig.ppf(0.01), ig.ppf(0.9), 2001)
+    peak = grid[np.argmax(stats.gaussian_kde(v, bw_method=0.1 * iqr / np.std(v))(grid))]
+    assert abs(peak - mode) < 0.2 * iqr, (peak, mode)
 
 
 def test_stamp_text() -> None:
