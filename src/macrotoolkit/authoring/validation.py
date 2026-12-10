@@ -203,7 +203,7 @@ def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float
                 f"authored model {compiled.name!r} declares restrictions {list(compiled.restriction_names)}: a "
                 f"simulation design needs the T = {T} estimation-row `dates` to place their windows."
             )
-        acc = compiled.accumulators_for_dates(dates)
+        acc = compiled.accumulators_for_dates(dates, placeholder_targets=True)
     priors = compiled.resolve_priors(spec.priors)
     anchors = dict(anchors or {})
     for s in compiled.sv_shocks:

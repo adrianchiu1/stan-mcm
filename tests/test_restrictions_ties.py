@@ -154,8 +154,11 @@ def test_tie_layout_and_targets_from_the_data() -> None:
     const = tied_trend(restrictions={"t": tie(value=2.0)}, auxiliary=()).compiled().accumulators(df)
     np.testing.assert_array_equal(np.isnan(const.ypseudo), np.isnan(acc.ypseudo))
     assert np.all(const.ypseudo[~np.isnan(const.ypseudo)] == 2.0)
-    # the simulation design (no data) marks the same cells with a placeholder
-    sim = compiled.accumulators_for_dates(pd.DatetimeIndex(df["date"]))
+    # without the series a data-built target is refused (review S1); the
+    # simulation design asks for placeholders in the same cells
+    with pytest.raises(ValueError, match="placeholder_targets"):
+        compiled.accumulators_for_dates(pd.DatetimeIndex(df["date"]))
+    sim = compiled.accumulators_for_dates(pd.DatetimeIndex(df["date"]), placeholder_targets=True)
     np.testing.assert_array_equal(np.isnan(sim.ypseudo), np.isnan(acc.ypseudo))
     data = compiled.stan_data(df)
     assert data["n_acc"] == 1 and np.array_equal(data["ypseudo"], acc.ypseudo, equal_nan=True)
@@ -204,6 +207,45 @@ def test_monthly_data_tie_twelve_months_and_period_end_stamps() -> None:
     np.testing.assert_allclose(acc.u[rows, 0], 1.0 / 12)
     assert acc.c[rows[0], 0] == 0.0 and not np.isnan(acc.ypseudo[rows[-1], 0])
     assert acc.ypseudo[rows[-1], 0] == pytest.approx(float(np.mean(df["y"].to_numpy()[rows])) - 0.1, abs=1e-15)
+
+
+def _lagged(years) -> au.Model:
+    """The tied trend with an observable lag in its measurement (lag depth 2)."""
+    return au.Model(
+        "r18_lagged", observables=["y"],
+        measurement=["y = tau + a*y[-2] + e_y"], transition=["tau = tau[-1] + d[-1] + eta", "d = d[-1] + zeta"],
+        parameters={"a": au.normal(0.0, 0.1), "s_y": au.half_normal(1.0), "s_eta": au.half_normal(0.5), "s_zeta": au.half_normal(0.1)},
+        shocks={"e_y": au.shock("s_y"), "eta": au.shock("s_eta"), "zeta": au.shock("s_zeta")},
+        initial_state={"tau": au.init(0.0, 5.0), "d": au.init(0.5, 1.0)},
+        restrictions={"tau_tie": tie(years)}, auxiliary=["gap_ext"],
+    )
+
+
+def test_targets_read_the_estimation_rows_when_the_model_has_lag_rows() -> None:
+    """Review S2: with lag depth 2 the first two data rows are pre-sample;
+    the tie's rows, its mean of y and its aux value are those of the
+    ESTIMATION rows, and a year reaching into the lag rows is refused."""
+    df = _data()
+    df["gap_ext"] = np.where(pd.DatetimeIndex(df["date"]).quarter == 4, 0.25, np.nan)
+    with pytest.raises(ValueError, match="year 1990 has 2 of its 4 periods"):
+        _lagged([1990, 1995]).compiled().accumulators(df)
+    compiled = _lagged([1995]).compiled()
+    assert compiled.lag_depth == 2
+    acc = compiled.accumulators(df)
+    assert acc.u.shape[0] == len(df) - 2
+    rows = _year_rows(df, 1995)
+    np.testing.assert_array_equal(acc.u[rows - 2, 0], 0.25)
+    assert acc.c[rows[0] - 2, 0] == 0.0
+    assert acc.ypseudo[rows[-1] - 2, 0] == float(np.mean(df["y"].to_numpy()[rows])) - 0.25
+    assert np.sum(~np.isnan(acc.ypseudo)) == 1
+
+
+def test_period_mean_refuses_weekly_and_daily_data() -> None:
+    T = 400
+    df = pd.DataFrame({"date": pd.date_range("1994-01-03", periods=T, freq="W-MON"), "y": np.zeros(T),
+                       "gap_ext": np.full(T, 0.0)})
+    with pytest.raises(ValueError, match="quarterly, monthly or annual"):
+        tied_trend(anchor=None).compiled().accumulators(df)
 
 
 # ---------------------------------------------------------------------------

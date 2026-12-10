@@ -3,6 +3,27 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #18 numerics review, disposition.** No must-fix. The
+  reviewer confirmed the layout equals V3a's B_t = cB_t B_{t-1} + uB_t y*_t
+  (reset in Q1, weight 1/4, observed at Q4, carried and unobserved between
+  tied years); the target reads the estimation rows only; the oracle's
+  per-observation noise is right; the auxiliary column with empty cells
+  reaches only the restriction targets (forecasting, prior predictive and
+  results read observables and exogenous series only) and is in the run's
+  data snapshot and hash. Should-fix, taken: (S1) without the data a
+  data-built target is now refused instead of silently set to 0.0; the
+  simulation design asks for placeholders explicitly
+  (`placeholder_targets=True`), and draws every pseudo-observation from the
+  states. (S2) a test with lag depth 2 checks that the tie's rows, mean and
+  aux value are the estimation rows' and that a year reaching into the lag
+  rows is refused. (S3) `period_mean` refuses weekly and daily data (a
+  calendar year has no fixed count of those periods). Note adopted: the
+  design's reading is gap_ext = mean over the year of (y - tau) + N(0,
+  sd^2), so the target mean(y) - gap_ext given the states is N(mean tau,
+  sd^2), exactly the factor the augmented filter computes; the
+  data-built-target path itself is covered by the layout tests, not by
+  recovery.
+
 - **2026-12-10 — #18 recovery pre-registration (before any run).** Model:
   `tests/test_restrictions_ties.py::tied_trend` -- the #17 drift trend
   (y = tau + e_y, tau = tau[-1] + d[-1] + eta, d = d[-1] + zeta,

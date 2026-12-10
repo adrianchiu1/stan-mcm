@@ -479,12 +479,14 @@ class CompiledModel:
                         names.append(name)
         return tuple(names)
 
-    def accumulators_for_dates(self, dates, series: Mapping[str, np.ndarray] | None = None):
+    def accumulators_for_dates(self, dates, series: Mapping[str, np.ndarray] | None = None, *,
+                               placeholder_targets: bool = False):
         """:meth:`accumulators` for the ESTIMATION-row dates themselves.
         ``series`` holds the estimation rows of the series a data-built
-        target reads; ``None`` (a simulation design, which draws the
-        pseudo-observations from the states) leaves those targets at a
-        placeholder 0.0."""
+        target reads. Without it a data-built target is refused, unless
+        ``placeholder_targets`` (a simulation design, which overwrites
+        every pseudo-observation with one drawn from the states) asks for
+        0.0 in its observed cells (#18 review S1)."""
         if not self.options.restrictions:
             return None
         import pandas as pd
@@ -509,7 +511,7 @@ class CompiledModel:
                 Lw[i, slots[parse_slot_key(key)]] += float(coef)
             sd[i] = float(res.sd)
             if isinstance(res, PeriodMeanRestriction):
-                self._place_period_mean(name, res, periods, freq, series, u[:, i], c[:, i], y[:, i])
+                self._place_period_mean(name, res, periods, freq, series, placeholder_targets, u[:, i], c[:, i], y[:, i])
                 continue
             # Bounds are parsed as the data loader parses data.sample (a
             # year-quarter's END bound is its last instant), then compared as
@@ -530,12 +532,25 @@ class CompiledModel:
         return Accumulators(Lw=Lw, u=u, c=c, sd=sd, ypseudo=y)
 
     @staticmethod
-    def _place_period_mean(name, res, periods, freq, series, u, c, y) -> None:
+    def _place_period_mean(name, res, periods, freq, series, placeholder_targets, u, c, y) -> None:
         """Issue #18: one block per listed year -- reset at the year's first
         period, weight ``1/(periods in the year)``, observed at its last.
-        Writes into the column views ``u``, ``c``, ``y``."""
+        Writes into the column views ``u``, ``c``, ``y``. Quarterly, monthly
+        and annual data only (a calendar year has a fixed number of those
+        periods; #18 review S3)."""
         import pandas as pd
 
+        if freq not in ("Q", "M", "Y"):
+            raise ValueError(
+                f"restriction {name!r}: period_mean ties need quarterly, monthly or annual data; the estimation "
+                f"dates are at frequency {freq!r}."
+            )
+        if res.target is not None and series is None and not placeholder_targets:
+            raise ValueError(
+                f"restriction {name!r}: its target is built from the data ({res.target.mean_of!r} minus "
+                f"{res.target.minus!r}); pass the estimation-row series (or placeholder_targets=True in a "
+                f"simulation design that draws the pseudo-observations from the states)."
+            )
         for year in res.years:
             yr = pd.Period(year=int(year), freq="Y")
             need = len(pd.period_range(yr.asfreq(freq, how="start"), yr.asfreq(freq, how="end"), freq=freq))
@@ -552,7 +567,7 @@ class CompiledModel:
                 y[b] = float(res.value)
                 continue
             if series is None:
-                y[b] = 0.0  # simulation design: the pseudo-observation is drawn from the states
+                y[b] = 0.0  # placeholder_targets: the design draws the pseudo-observation from the states
                 continue
             obs = series[res.target.mean_of][rows]
             if np.isnan(obs).any():
