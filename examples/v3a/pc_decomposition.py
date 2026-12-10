@@ -94,9 +94,9 @@ def summarise(dates: pd.PeriodIndex, p: np.ndarray, comps: dict[str, np.ndarray]
     return pd.DataFrame(rows)
 
 
-def load_p() -> tuple[pd.PeriodIndex, np.ndarray, np.ndarray]:
-    """p, and the official-gap-free quarters, from the example's data file (presample included)."""
-    d = pd.read_csv(HERE / "data" / "us_v3a.csv")
+def load_p(data_file: Path | None = None) -> tuple[pd.PeriodIndex, np.ndarray, pd.DataFrame]:
+    """p, with its presample rows, from a market's data file (default: the US file)."""
+    d = pd.read_csv(data_file or HERE / "data" / "us_v3a.csv")
     dates = pd.PeriodIndex(pd.to_datetime(d["date"]), freq="Q")
     return dates, d["p"].to_numpy(float), d
 
@@ -116,13 +116,13 @@ def preview() -> tuple[pd.PeriodIndex, np.ndarray, dict]:
     return dates, p, comps, {"coefficients (posterior medians)": med, "start": str(dates[start])}
 
 
-def from_run(run_dir: Path) -> tuple[pd.PeriodIndex, np.ndarray, dict]:
+def from_run(run_dir: Path, data_file: Path | None = None, arun=None, sm=None) -> tuple:
     """Per posterior draw of a stan-mcm V3a or V3b run: the coefficients and the smoothed gap of the same draw."""
     from macrotoolkit.authoring.results import _flatten, compute_state_draws, load_authored_run
 
-    dates, p, _ = load_p()
-    arun = load_authored_run(run_dir)
-    sm = compute_state_draws(arun)
+    dates, p, _ = load_p(data_file)
+    arun = arun if arun is not None else load_authored_run(run_dir)
+    sm = sm if sm is not None else compute_state_draws(arun)
     flat = _flatten(arun)
     idx = np.asarray(sm.draw_indices)
     est = pd.PeriodIndex(arun.dates, freq="Q")

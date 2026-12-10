@@ -2,7 +2,9 @@
 checkout (READ-ONLY: this script imports rstar's own data code and writes
 nothing there).
 
-    RSTAR_MCM_ROOT=/path/to/rstar-mcm python examples/v3a/make_data.py
+    RSTAR_MCM_ROOT=/path/to/rstar-mcm python examples/v3a/make_data.py [US CA UK EA JP AU G6]
+
+(every market by default; ``data/<market>_v3a.csv``).
 
 The checkout must be on a commit that holds
 ``notebooks/models/le1/truth/hlw_sv_v3a_stan`` (and its siblings
@@ -52,18 +54,25 @@ def rstar_v3a_dir() -> Path:
     return d
 
 
-def rstar_model(v3a_dir: Path):
-    """rstar's V3a model object for the US (its own code, imported read-only)."""
+MARKETS = ("US", "CA", "UK", "EA", "JP", "AU", "G6")
+
+
+def rstar_model(v3a_dir: Path, market: str = "US"):
+    """rstar's V3a model object for ``market`` (its own code, imported read-only)."""
     sys.dont_write_bytecode = True  # leave no __pycache__ in the rstar checkout
     sys.path.insert(0, str(v3a_dir))
     import v3a as A  # noqa: E402  (rstar-mcm)
 
-    return A, A.make("US")
+    return A, A.make(market)
 
 
-def build(v3a_dir: Path) -> pd.DataFrame:
-    A, M = rstar_model(v3a_dir)
-    full = A.A2.V.frame("US")
+def data_path(market: str) -> Path:
+    return HERE / "data" / f"{market.lower()}_v3a.csv"
+
+
+def build(v3a_dir: Path, market: str = "US") -> pd.DataFrame:
+    A, M = rstar_model(v3a_dir, market)
+    full = A.A2.V.frame(market)
     est = M.est
     rows = full.loc[est.index[0] - L : est.index[-1]]
     if len(rows) != M.T + L:
@@ -88,7 +97,8 @@ def check(df: pd.DataFrame, M) -> None:
         "rbar": ((lag(r, 1) + lag(r, 2)) / 2, M.rbar), "PL1": (lag(p, 1), M.PL[:, 0]),
         "PL2": ((lag(p, 2) + lag(p, 3) + lag(p, 4)) / 3, M.PL[:, 1]),
         "D": (df[["d1", "d2", "d3"]].values[e], M.D),
-        "x0 y*": (np.array([y[L - 1], y[L - 2], y[L - 3]]), M.x0[:3]),
+        # rstar takes y_{-2} for the third slot where y_{-3} is missing (CA, EA, JP)
+        "x0 y*": (np.array([y[L - 1], y[L - 2], y[L - 3] if np.isfinite(y[L - 3]) else y[L - 2]]), M.x0[:3]),
         "g0": (4 * np.mean(y[L : L + FIRST] - y[L - 1 : L - 1 + FIRST]), M.pre["g0"]),
         "hP0": (np.log(np.var(p[L : L + FIRST], ddof=1)), M.pre["hP0"]),
     }
@@ -106,11 +116,14 @@ def check(df: pd.DataFrame, M) -> None:
 
 
 def main() -> None:
-    df = build(rstar_v3a_dir())
-    out = HERE / "data" / "us_v3a.csv"
-    out.parent.mkdir(exist_ok=True)
-    df.to_csv(out, index=False, float_format="%.17g")
-    print(f"wrote {out} ({len(df)} rows, {df.date.iloc[0]} to {df.date.iloc[-1]})")
+    markets = sys.argv[1:] or MARKETS
+    for m in markets:
+        print(m)
+        df = build(rstar_v3a_dir(), m)
+        out = data_path(m)
+        out.parent.mkdir(exist_ok=True)
+        df.to_csv(out, index=False, float_format="%.17g")
+        print(f"wrote {out} ({len(df)} rows, {df.date.iloc[0]} to {df.date.iloc[-1]})")
 
 
 if __name__ == "__main__":

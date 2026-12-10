@@ -38,7 +38,11 @@ from macrotoolkit import authoring as au
 HERE = Path(__file__).resolve().parent
 FIRST = 40
 WINDOW = ("1985Q1", "2005Q4")
-YEARS = list(range(1985, 2006))
+#: rstar's per-market rules: the tied years (EA and G6 from 1991, where their official series start;
+#: rstar register M-129) and the presample lag in y*'s third initial slot (rstar takes y_{-2} where
+#: y_{-3} is missing: CA, EA, JP). tests/test_e23_markets.py checks both against the data files.
+MARKET_RULES = {"US": (1985, 3), "CA": (1985, 2), "UK": (1985, 3), "EA": (1991, 2), "JP": (1985, 2),
+                "AU": (1985, 3), "G6": (1991, 3)}
 
 IS = ("y = ystar + a1*(y[-1] - ystar[-1]) + a2*(y[-2] - ystar[-2]) + a_r/2*(r[-1] + r[-2])"
       " - a_r/2*(g[-1] + z[-1] + g[-2] + z[-2]) + phi1*d1 + phi2*d2 + phi3*d3 + e_is")
@@ -51,12 +55,18 @@ IG = {"ys": (1.1168, 0.039302), "g": (1.620334, 0.012241), "z": (1.3562433435960
       "hI": (1.1168, 0.009826), "hP": (3.0, 2 * 0.15 ** 2)}
 
 
-def v3a_model(pc_constant: bool = True, name: str = "hlw_sv_v3a") -> au.Model:
-    """V3a; with ``pc_constant=False`` the Phillips curve has no k (V3b)."""
+def v3a_model(pc_constant: bool = True, name: str = "hlw_sv_v3a", market: str = "US") -> au.Model:
+    """V3a for ``market``; with ``pc_constant=False`` the Phillips curve has no k (V3b)."""
+    return au.Model(name, **v3a_parts(pc_constant, market))
+
+
+def v3a_parts(pc_constant: bool = True, market: str = "US") -> dict:
+    """``au.Model``'s keyword arguments for V3a (V3b without k), for variants to edit."""
+    first_year, ys3 = MARKET_RULES[market]
     g0 = au.mean_diff("y", FIRST, 4.0)
     k_prior = {"k": au.normal(0.0, 1.0)} if pc_constant else {}
-    return au.Model(
-        name, observables=["y", "p"], exogenous=["r", "d1", "d2", "d3"], auxiliary=["gap_off"],
+    return dict(
+        observables=["y", "p"], exogenous=["r", "d1", "d2", "d3"], auxiliary=["gap_off"],
         measurement=[IS, PC if pc_constant else PC_NO_CONSTANT],
         transition=["ystar = ystar[-1] + g[-1]/4 + eta", "g = g[-1] + e_g", "z = z[-1] + e_z"],
         parameters={
@@ -74,13 +84,13 @@ def v3a_model(pc_constant: bool = True, name: str = "hlw_sv_v3a") -> au.Model:
                 "e_is": au.sv(mu_h0=math.log(0.5 ** 2), var_h=au.inv_gamma(*IG["hI"]), h0="fixed"),
                 "e_pi": au.sv(mu_h0=au.log_var("p", FIRST), var_h=au.inv_gamma(*IG["hP"]), h0="fixed")},
         initial_state={
-            "ystar": au.init_slots((au.presample("y", 1), 2.0), (au.presample("y", 2), 2.0), (au.presample("y", 3), 2.0)),
+            "ystar": au.init_slots((au.presample("y", 1), 2.0), (au.presample("y", 2), 2.0), (au.presample("y", ys3), 2.0)),
             "g": au.init_slots(*[(g0, math.sqrt(0.5))] * 3),
             "z": au.init_slots(*[(0.0, 10.0)] * 3),
         },
         restrictions={
             "z_anchor": au.window_mean("z", start=WINDOW[0], end=WINDOW[1], value=0.0, sd=0.001),
-            "gap_ties": au.period_mean("ystar", years=YEARS, sd=1.0, mean_of="y", minus="gap_off"),
+            "gap_ties": au.period_mean("ystar", years=list(range(first_year, 2006)), sd=1.0, mean_of="y", minus="gap_off"),
         },
     )
 

@@ -1,0 +1,226 @@
+model:
+  family: authored
+  options:
+    family: authored
+    name: hlw_sv_v3b_zconst
+    observables:
+    - y
+    - p
+    exogenous:
+    - r
+    - d1
+    - d2
+    - d3
+    equations:
+      measurement:
+      - y = ystar + a1*(y[-1] - ystar[-1]) + a2*(y[-2] - ystar[-2]) + a_r/2.0*(r[-1]
+        + r[-2]) - a_r/2.0*(g[-1] + z[-1] + g[-2] + z[-2]) + phi1*d1 + phi2*d2 + phi3*d3
+        + e_is
+      - p = rho1*p[-1] + rho2*mean(p[-2], p[-3], p[-4]) + b*(y[-1] - ystar[-1]) +
+        e_pi
+      transition:
+      - ystar = ystar[-1] + g[-1]/4.0 + eta
+      - g = g[-1] + e_g
+      - z = z[-1]
+    parameters:
+      v_ys:
+        dist: inv_gamma
+        alpha: 1.1168
+        beta: 0.039302
+      v_g:
+        dist: inv_gamma
+        alpha: 1.620334
+        beta: 0.012241
+      a2:
+        dist: normal
+        mu: -0.3
+        sd: 0.5
+        lower: -1.0
+        upper: 1.0
+      a1:
+        dist: normal
+        mu: 1.2
+        sd: 0.5
+        lower: a2 - 1
+        upper: 1 - a2
+      a_r:
+        dist: normal
+        mu: -0.05
+        sd: 0.1
+        lower: null
+        upper: 0.0
+      phi1:
+        dist: normal
+        mu: 0.0
+        sd: 10.0
+        lower: null
+        upper: null
+      phi2:
+        dist: normal
+        mu: 0.0
+        sd: 10.0
+        lower: null
+        upper: null
+      phi3:
+        dist: normal
+        mu: 0.0
+        sd: 10.0
+        lower: null
+        upper: null
+      rho2:
+        dist: normal
+        mu: 0.3
+        sd: 0.3
+        lower: -1.0
+        upper: 1.0
+      rho1:
+        dist: normal
+        mu: 0.5
+        sd: 0.3
+        lower: -1.0
+        upper:
+        - 1.0
+        - 1 - rho2
+      b:
+        dist: normal
+        mu: 0.1
+        sd: 0.5
+        lower: 0.0
+        upper: null
+    shocks:
+      eta:
+        sd: null
+        var: v_ys
+        sv: null
+      e_g:
+        sd: null
+        var: v_g
+        sv: null
+      e_is:
+        sd: null
+        sv:
+          mu_h0: -1.3862943611198906
+          h0: fixed
+          var_h:
+            dist: inv_gamma
+            alpha: 1.1168
+            beta: 0.009826
+      e_pi:
+        sd: null
+        sv:
+          mu_h0:
+            anchor: log_var
+            series: p
+            first: 40
+          h0: fixed
+          var_h:
+            dist: inv_gamma
+            alpha: 3.0
+            beta: 0.045
+    initial_state:
+      ystar:
+        slots:
+        - mean:
+            presample: y
+            lag: 1
+          sd: 2.0
+        - mean:
+            presample: y
+            lag: 2
+          sd: 2.0
+        - mean:
+            presample: y
+            lag: 3
+          sd: 2.0
+      g:
+        slots:
+        - mean:
+            mean_diff: y
+            first: 40
+            scale: 4.0
+          sd: 0.7071067811865476
+        - mean:
+            mean_diff: y
+            first: 40
+            scale: 4.0
+          sd: 0.7071067811865476
+        - mean:
+            mean_diff: y
+            first: 40
+            scale: 4.0
+          sd: 0.7071067811865476
+      z:
+        slots:
+        - mean: 0.0
+          sd: 10.0
+        - mean: 0.0
+          sd: 10.0
+        - mean: 0.0
+          sd: 10.0
+    forecast_rules: {}
+    missing: []
+    restrictions:
+      gap_ties:
+        kind: period_mean
+        of:
+          ystar: 1.0
+        period: year
+        years:
+        - 1991
+        - 1992
+        - 1993
+        - 1994
+        - 1995
+        - 1996
+        - 1997
+        - 1998
+        - 1999
+        - 2000
+        - 2001
+        - 2002
+        - 2003
+        - 2004
+        - 2005
+        value: null
+        target:
+          mean_of: y
+          minus: gap_off
+        sd: 1.0
+    auxiliary:
+    - gap_off
+data:
+  file: ../../../v3a/data/g6_v3a.csv
+  date_column: date
+  mapping:
+    y: y
+    p: p
+    r: r
+    d1: d1
+    d2: d2
+    d3: d3
+    gap_off: gap_off
+  sample:
+    start: null
+    end: null
+priors: {}
+sampler:
+  chains: 4
+  warmup: 1500
+  sampling: 1500
+  adapt_delta: 0.95
+  max_treedepth: 12
+  seed: 20261207
+outputs:
+  horizon: 8
+  irf_horizon: 20
+  irf_vol_reference: end_of_sample
+  irf_dates: []
+  smoother_draws:
+    thin: 1
+  prior_predictive_draws: 200
+qc:
+  mirror_check: true
+  mirror_points: 5
+  mirror_tolerance: 1.0e-08
+  mirror_rtol: 1.0e-11
+  mirror_seed: 20260904

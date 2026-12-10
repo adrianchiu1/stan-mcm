@@ -78,11 +78,12 @@ def compare_params(post, saved) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def state_arrays(arun) -> tuple[dict, np.ndarray]:
-    """Our draws of rstar's STATE_KEYS, each (n_draws, T), and each draw's chain."""
+def state_arrays(arun, sm=None) -> tuple[dict, np.ndarray]:
+    """Our draws of rstar's STATE_KEYS, each (n_draws, T), and each draw's chain (``sm``: the
+    smoothed state draws, if already computed)."""
     from macrotoolkit.authoring.results import compute_filtered_state_draws, compute_state_draws
 
-    sm = compute_state_draws(arun)
+    sm = sm if sm is not None else compute_state_draws(arun)
     fl = compute_filtered_state_draws(arun, start_at_smoothed=["z"])
     if not np.array_equal(sm.draw_indices, fl.draw_indices):
         raise RuntimeError("smoothed and filtered draws are not the same posterior draws")

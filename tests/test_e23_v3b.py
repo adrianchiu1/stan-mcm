@@ -31,7 +31,7 @@ pytestmark = pytest.mark.authored
 
 REPO = Path(__file__).resolve().parents[1]
 V3A = REPO / "examples" / "v3a" / "spec.yaml"
-V3B = REPO / "examples" / "v3b" / "spec.yaml"
+V3B = REPO / "examples" / "v3b" / "specs" / "v3b" / "us.yaml"
 POINTS = REPO / "tests" / "fixtures" / "v3a" / "us_rstar_points.json"
 
 
@@ -49,9 +49,34 @@ def _system(path: Path):
     return c, c.stan_data(df), df
 
 
-def test_spec_yaml_is_the_builders_output() -> None:
-    mod = _module(REPO / "examples" / "v3b" / "build_spec.py", "v3b_build_spec")
-    assert yaml.safe_load(V3B.read_text()) == mod.v3b_spec().model_dump(mode="json")
+def test_every_spec_is_the_builders_output() -> None:
+    mod = _module(REPO / "examples" / "v3b" / "build_specs.py", "v3b_build_specs")
+    for v in mod.VARIANTS:
+        for m in mod.MARKETS:
+            path = mod.spec_path(v, m)
+            assert yaml.safe_load(path.read_text()) == mod.variant_spec(v, m).model_dump(mode="json"), path
+
+
+def test_alternative_s_z_priors_are_solved_from_their_intervals() -> None:
+    mod = _module(REPO / "examples" / "v3b" / "build_specs.py", "v3b_build_specs")
+    st = _module(REPO / "examples" / "v3b" / "stage2.py", "v3b_stage2")
+    # the solver gives the model's own [0.02, 0.15] prior, rstar's IG(1.3562433435960242, 0.0017609268462307017)
+    np.testing.assert_allclose(st.ig_for_interval(0.02), (1.3562433435960242, 0.0017609268462307017), rtol=1e-12)
+    for name, lower in (("sz_ig01", 0.01), ("sz_ig03", 0.03), ("sz_ig05", 0.05)):
+        np.testing.assert_allclose(st.ig_for_interval(lower), mod.IG_SZ[name], rtol=1e-12)
+
+
+def test_variants_change_only_what_they_name() -> None:
+    mod = _module(REPO / "examples" / "v3b" / "build_specs.py", "v3b_build_specs")
+    base = yaml.safe_load(mod.spec_path("v3b", "US").read_text())["model"]["options"]
+    expect = {"zconst": {"equations", "parameters", "shocks", "restrictions"}, "sz_hn": {"parameters", "shocks"},
+              "sz_ig01": {"parameters"}, "sz_ig03": {"parameters"}, "sz_ig05": {"parameters"},
+              "noties": {"restrictions", "auxiliary"}, "noanchor": {"restrictions"}, "pc_wide": {"parameters"},
+              "pc_narrow": {"parameters"}}
+    for v, keys in expect.items():
+        o = yaml.safe_load(mod.spec_path(v, "US").read_text())["model"]["options"]
+        changed = {k for k in base if k != "name" and base[k] != o.get(k)}
+        assert changed == keys, (v, changed)
 
 
 def test_v3b_is_v3a_without_k() -> None:

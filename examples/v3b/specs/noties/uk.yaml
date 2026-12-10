@@ -2,7 +2,7 @@ model:
   family: authored
   options:
     family: authored
-    name: hlw_sv_v3b
+    name: hlw_sv_v3b_noties
     observables:
     - y
     - p
@@ -176,42 +176,8 @@ model:
         end: 2005Q4
         value: 0.0
         sd: 0.001
-      gap_ties:
-        kind: period_mean
-        of:
-          ystar: 1.0
-        period: year
-        years:
-        - 1985
-        - 1986
-        - 1987
-        - 1988
-        - 1989
-        - 1990
-        - 1991
-        - 1992
-        - 1993
-        - 1994
-        - 1995
-        - 1996
-        - 1997
-        - 1998
-        - 1999
-        - 2000
-        - 2001
-        - 2002
-        - 2003
-        - 2004
-        - 2005
-        value: null
-        target:
-          mean_of: y
-          minus: gap_off
-        sd: 1.0
-    auxiliary:
-    - gap_off
 data:
-  file: ../v3a/data/us_v3a.csv
+  file: ../../../v3a/data/uk_v3a.csv
   date_column: date
   mapping:
     y: y
@@ -220,7 +186,6 @@ data:
     d1: d1
     d2: d2
     d3: d3
-    gap_off: gap_off
   sample:
     start: null
     end: null
