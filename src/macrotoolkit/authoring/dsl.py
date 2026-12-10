@@ -72,6 +72,28 @@ def window_mean(of: Mapping[str, float] | str, *, start: str, end: str, value: f
             "end": str(end), "value": float(value), "sd": float(sd)}
 
 
+def period_mean(
+    of: Mapping[str, float] | str,
+    *,
+    years,
+    sd: float,
+    value: float | None = None,
+    mean_of: str | None = None,
+    minus: str | None = None,
+) -> dict:
+    """Issue #18: for each calendar year in ``years``, the year's mean of
+    ``of`` observed at its last period with sd ``sd`` -- as ``value``, or as
+    the year's mean of the observable ``mean_of`` minus the year's value of
+    the auxiliary series ``minus``."""
+    out: dict[str, Any] = {"kind": "period_mean", "of": {of: 1.0} if isinstance(of, str) else dict(of),
+                           "period": "year", "years": [int(y) for y in years], "sd": float(sd)}
+    if value is not None:
+        out["value"] = float(value)
+    if mean_of is not None or minus is not None:
+        out["target"] = {"mean_of": mean_of, "minus": minus}
+    return out
+
+
 def forecast(rule: str, *, value: float | None = None, terms: Mapping[str, float] | None = None) -> dict:
     out: dict[str, Any] = {"rule": rule}
     if value is not None:
@@ -101,6 +123,7 @@ class Model:
         forecast_rules: Mapping[str, dict] | None = None,
         missing: list[str] | None = None,
         restrictions: Mapping[str, dict] | None = None,
+        auxiliary: list[str] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -113,6 +136,7 @@ class Model:
             "forecast_rules": {k: dict(v) for k, v in (forecast_rules or {}).items()},
             "missing": list(missing or []),
             "restrictions": {k: dict(v) for k, v in (restrictions or {}).items()},
+            "auxiliary": list(auxiliary or []),
         }
         self.options = AuthoredOptions.model_validate(raw)
 

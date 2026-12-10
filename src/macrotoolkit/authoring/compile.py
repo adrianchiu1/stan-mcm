@@ -451,18 +451,40 @@ class CompiledModel:
         DataFrame (its ``date`` column), or ``None`` without restrictions.
         A window mean over periods ``a..b`` (inclusive): the accumulator
         resets at ``a`` (``c = 0``), weighs each period ``1/(b - a + 1)``,
-        and is observed at ``b``."""
+        and is observed at ``b``. A period mean (issue #18) does the same
+        once per listed year, on one accumulator, with the year's target
+        taken from the data when it is not a constant."""
         if not self.options.restrictions:
             return None
         import pandas as pd
 
         if "date" not in df.columns:
             raise ValueError("authored restrictions need the model-ready data's 'date' column to place their windows.")
-        return self.accumulators_for_dates(pd.to_datetime(df["date"].to_numpy()[self.lag_depth :]))
+        L = self.lag_depth
+        series = {}
+        for name in self._target_series():
+            if name not in df.columns:
+                raise ValueError(f"The model-ready data has no column {name!r} (a restriction target); columns: {list(df.columns)}.")
+            series[name] = np.asarray(df[name].to_numpy(), dtype=np.float64)[L:]
+        return self.accumulators_for_dates(pd.to_datetime(df["date"].to_numpy()[L:]), series)
 
-    def accumulators_for_dates(self, dates):
-        """:meth:`accumulators` for the ESTIMATION-row dates themselves (a
-        simulation design supplies them)."""
+    def _target_series(self) -> tuple[str, ...]:
+        """The data series the restriction targets read (issue #18)."""
+        names: list[str] = []
+        for res in self.options.restrictions.values():
+            target = getattr(res, "target", None)
+            if target is not None:
+                for name in (target.mean_of, target.minus):
+                    if name is not None and name not in names:
+                        names.append(name)
+        return tuple(names)
+
+    def accumulators_for_dates(self, dates, series: Mapping[str, np.ndarray] | None = None):
+        """:meth:`accumulators` for the ESTIMATION-row dates themselves.
+        ``series`` holds the estimation rows of the series a data-built
+        target reads; ``None`` (a simulation design, which draws the
+        pseudo-observations from the states) leaves those targets at a
+        placeholder 0.0."""
         if not self.options.restrictions:
             return None
         import pandas as pd
@@ -470,6 +492,7 @@ class CompiledModel:
         from macrotoolkit.accumulators import Accumulators
 
         from macrotoolkit.data import _parse_sample_bound
+        from specs.schema.authored import PeriodMeanRestriction
 
         dates = pd.DatetimeIndex(dates)
         freq = _period_freq(dates)
@@ -484,6 +507,10 @@ class CompiledModel:
         for i, (name, res) in enumerate(self.options.restrictions.items()):
             for key, coef in res.of.items():
                 Lw[i, slots[parse_slot_key(key)]] += float(coef)
+            sd[i] = float(res.sd)
+            if isinstance(res, PeriodMeanRestriction):
+                self._place_period_mean(name, res, periods, freq, series, u[:, i], c[:, i], y[:, i])
+                continue
             # Bounds are parsed as the data loader parses data.sample (a
             # year-quarter's END bound is its last instant), then compared as
             # PERIODS at the data's own frequency, so period-start and
@@ -500,8 +527,55 @@ class CompiledModel:
             u[a : b + 1, i] = 1.0 / float(b - a + 1)
             c[a, i] = 0.0
             y[b, i] = float(res.value)
-            sd[i] = float(res.sd)
         return Accumulators(Lw=Lw, u=u, c=c, sd=sd, ypseudo=y)
+
+    @staticmethod
+    def _place_period_mean(name, res, periods, freq, series, u, c, y) -> None:
+        """Issue #18: one block per listed year -- reset at the year's first
+        period, weight ``1/(periods in the year)``, observed at its last.
+        Writes into the column views ``u``, ``c``, ``y``."""
+        import pandas as pd
+
+        for year in res.years:
+            yr = pd.Period(year=int(year), freq="Y")
+            need = len(pd.period_range(yr.asfreq(freq, how="start"), yr.asfreq(freq, how="end"), freq=freq))
+            rows = np.flatnonzero(periods.year == int(year))
+            if rows.size != need:
+                raise ValueError(
+                    f"restriction {name!r}: year {year} has {rows.size} of its {need} periods in the estimation "
+                    f"sample {periods[0]}..{periods[-1]}; every tied year must lie wholly inside it."
+                )
+            a, b = int(rows[0]), int(rows[-1])
+            u[a : b + 1] = 1.0 / float(need)
+            c[a] = 0.0
+            if res.value is not None:
+                y[b] = float(res.value)
+                continue
+            if series is None:
+                y[b] = 0.0  # simulation design: the pseudo-observation is drawn from the states
+                continue
+            obs = series[res.target.mean_of][rows]
+            if np.isnan(obs).any():
+                raise ValueError(
+                    f"restriction {name!r}: the target's {res.target.mean_of!r} is missing in year {year}; "
+                    f"its yearly mean is undefined."
+                )
+            target = float(np.mean(obs))
+            if res.target.minus is not None:
+                aux = series[res.target.minus][rows]
+                vals = aux[~np.isnan(aux)]
+                if vals.size == 0:
+                    raise ValueError(
+                        f"restriction {name!r}: auxiliary series {res.target.minus!r} has no value in year {year}."
+                    )
+                if np.any(vals != vals[0]):
+                    raise ValueError(
+                        f"restriction {name!r}: auxiliary series {res.target.minus!r} takes more than one value in "
+                        f"year {year} ({sorted(set(vals.tolist()))}); it must hold one yearly value (repeated, or in "
+                        f"some periods with the rest empty)."
+                    )
+                target -= float(vals[0])
+            y[b] = target
 
     @staticmethod
     def accumulator_stan_data(acc) -> dict:

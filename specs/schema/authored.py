@@ -41,7 +41,14 @@ over a date window of a linear combination of state slots, observed as
 exact). Each is carried by an accumulator state (macrotoolkit.accumulators)
 that resets at the window start, so the transition becomes time-varying
 (E6) and the pseudo-observation column is missing outside its observation
-period (E7). Outputs read the structural states only.
+period (E7). Outputs read the structural states only. ``period_mean``
+(issue #18): the mean over each listed calendar year of a linear
+combination of state slots, observed at the year's last period -- a
+temporal-aggregate tie -- with a target that is a constant or, per year,
+the year's mean of an observable minus an external estimate held in an
+``auxiliary`` data series (e.g. HLW-SV-V3a's tie of y* to mean(y) minus
+the official output gap). One accumulator carries every year, reset at
+each year's first period.
 Nonlinearities beyond that one bilinear shape, regime switching, mixed
 frequency, time-varying transitions and exact-diffuse initialization are
 rejected with a message.
@@ -264,7 +271,46 @@ class WindowMeanRestriction(BaseModel):
         return self
 
 
-Restriction = Annotated[Union[WindowMeanRestriction], Field(discriminator="kind")]
+class PeriodMeanTarget(BaseModel):
+    """Issue #18: the per-year target ``mean over the year of mean_of``
+    minus the year's value of the ``minus`` auxiliary series (omitted:
+    nothing subtracted)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mean_of: str
+    minus: str | None = None
+
+
+class PeriodMeanRestriction(BaseModel):
+    """Issue #18: for each calendar year in ``years``, the mean over the
+    year's periods of ``sum_k of[k] * slot_k`` is observed at the year's
+    last period with sd ``sd`` -- as ``value`` (a constant) or as the
+    ``target`` built from the data. Every listed year must lie wholly
+    inside the estimation sample (all of its periods present)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    kind: Literal["period_mean"]
+    of: dict[str, float] = Field(min_length=1)
+    period: Literal["year"] = "year"
+    years: list[int] = Field(min_length=1)
+    value: float | None = None
+    target: PeriodMeanTarget | None = None
+    sd: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> "PeriodMeanRestriction":
+        if all(v == 0.0 for v in self.of.values()):
+            raise ValueError("a period_mean restriction's `of` coefficients are all zero (it would observe a constant).")
+        if (self.value is None) == (self.target is None):
+            raise ValueError("a period_mean restriction needs exactly one of `value` (a constant) or `target` (from the data).")
+        if len(set(self.years)) != len(self.years):
+            raise ValueError(f"period_mean years has duplicates: {self.years!r}.")
+        return self
+
+
+Restriction = Annotated[Union[WindowMeanRestriction, PeriodMeanRestriction], Field(discriminator="kind")]
 
 
 class AuthoredOptions(BaseModel):
@@ -288,6 +334,9 @@ class AuthoredOptions(BaseModel):
     missing: list[str] = Field(default_factory=list)
     #: Issue #17: linear restrictions on the states, as pseudo-observations.
     restrictions: dict[str, Restriction] = Field(default_factory=dict)
+    #: Issue #18: data series used only by restrictions' targets (not in
+    #: the model's equations); they may have empty cells.
+    auxiliary: list[str] = Field(default_factory=list)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
 
@@ -297,8 +346,10 @@ class AuthoredOptions(BaseModel):
         restrictions keeps the identity it had before they existed
         (pinned by tests/test_authored_hashes_pinned.py)."""
         out = handler(self)
-        if isinstance(out, dict) and not out.get("restrictions"):
-            out.pop("restrictions", None)
+        if isinstance(out, dict):
+            for key in ("restrictions", "auxiliary"):
+                if not out.get(key):
+                    out.pop(key, None)
         return out
 
     @field_validator("name")
@@ -396,6 +447,24 @@ class AuthoredOptions(BaseModel):
                     f"data; it is used as {uses}. A missing cell is skipped by the filter's row selection (E7), but a "
                     f"regressor, an initial-state anchor or an SV anchor would need its value."
                 )
+        # Issue #18: auxiliary series are data-only and must be used.
+        clash = set(self.auxiliary) & (set(self.observables) | set(self.exogenous))
+        if clash or len(set(self.auxiliary)) != len(self.auxiliary):
+            raise ValueError(f"model.options.auxiliary {self.auxiliary!r}: duplicates, or names that are observables/exogenous ({sorted(clash)}).")
+        used = {res.target.minus for res in self.restrictions.values()
+                if isinstance(res, PeriodMeanRestriction) and res.target is not None and res.target.minus is not None}
+        for rname, res in self.restrictions.items():
+            if isinstance(res, PeriodMeanRestriction) and res.target is not None:
+                if res.target.mean_of not in self.observables:
+                    raise ValueError(f"model.options.restrictions[{rname!r}].target.mean_of {res.target.mean_of!r} is not an observable.")
+                if res.target.minus is not None and res.target.minus not in self.auxiliary:
+                    raise ValueError(
+                        f"model.options.restrictions[{rname!r}].target.minus {res.target.minus!r} is not declared under "
+                        f"`auxiliary` (the data series holding the external estimate)."
+                    )
+        unused = [a for a in self.auxiliary if a not in used]
+        if unused:
+            raise ValueError(f"model.options.auxiliary {unused!r} is not used by any restriction target.")
         # Issue #17: restrictions load state slots that exist.
         for rname, res in self.restrictions.items():
             if not _IDENT_RE.match(rname):
@@ -482,12 +551,14 @@ class AuthoredOutputs(BaseModel):
 
 def required_mapping(options: AuthoredOptions) -> tuple[str, ...]:
     """The ``data.mapping`` keys an authored model needs: its observables
-    and exogenous series (the registry's ``dynamic_required_mapping``)."""
-    return tuple(options.observables) + tuple(options.exogenous)
+    exogenous and auxiliary series (the registry's
+    ``dynamic_required_mapping``)."""
+    return tuple(options.observables) + tuple(options.exogenous) + tuple(options.auxiliary)
 
 
 def missing_allowed(options: AuthoredOptions) -> tuple[str, ...]:
     """The ``data.mapping`` keys whose data may have empty cells (E7): the
     model's declared ``missing`` observables (the registry's
-    ``missing_allowed``)."""
-    return tuple(options.missing)
+    ``missing_allowed``), and the auxiliary series (issue #18: an external
+    estimate is present only in the periods it covers)."""
+    return tuple(options.missing) + tuple(options.auxiliary)

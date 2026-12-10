@@ -77,6 +77,34 @@ def _two_restrictions() -> Accumulators:
     )
 
 
+_TIE_BLOCKS = [(a, a + 4) for a in range(8, 40, 4)]  # eight 4-period "years" inside T = 46
+
+
+def _year_ties(sd: float = 0.5, slot: int = 0) -> Accumulators:
+    """Issue #18: a temporal-aggregate tie on ``slot`` (y*'s head): one
+    accumulator reset at each block's first period, weight 1/4 inside the
+    blocks, observed at each block's last period -- the V3a yearly tie."""
+    Lw = np.zeros((1, _N))
+    Lw[0, slot] = 1.0
+    u = np.zeros((_T, 1))
+    c = np.ones((_T, 1))
+    y = np.full((_T, 1), np.nan)
+    for k, (a, b) in enumerate(_TIE_BLOCKS):
+        u[a:b, 0] = 0.25
+        c[a, 0] = 0.0
+        y[b - 1, 0] = float(np.mean(SYNTHETIC_DATA.y[4 + a : 4 + b])) - 0.3 * (k % 3 - 1)
+    return Accumulators(Lw=Lw, u=u, c=c, sd=np.array([sd]), ypseudo=y)
+
+
+def _anchor_and_ties() -> Accumulators:
+    """The V3a pair: the z window mean and the yearly y* ties, overlapping."""
+    one, two = _window_mean(0.3, 0.05), _year_ties()
+    return Accumulators(
+        Lw=np.vstack([one.Lw, two.Lw]), u=np.hstack([one.u, two.u]), c=np.hstack([one.c, two.c]),
+        sd=np.concatenate([one.sd, two.sd]), ypseudo=np.hstack([one.ypseudo, two.ypseudo]),
+    )
+
+
 def _system(i: int, tv_f: bool = False):
     F, Q, A, Z, R = build_lw_matrices(_POINTS[i], c=_POINTS[i].get("c", C_FIXED))
     if tv_f:
@@ -122,15 +150,16 @@ def _joint_gaussian(yobs, x, F, Q, A, Z, R, xi00, P00, acc: Accumulators):
             y.append(yobs[t, j])
             noise.append(("R", t, j))
     for i in range(acc.r):
-        tau = int(np.flatnonzero(~np.isnan(acc.ypseudo[:, i]))[0])
-        start = int(np.flatnonzero(acc.c[: tau + 1, i] == 0.0)[-1])
-        h = np.zeros(T * n)
-        for t in range(start, tau + 1):
-            h[t * n : (t + 1) * n] += acc.u[t, i] * acc.Lw[i]
-        rows.append(h)
-        mu.append(0.0)
-        y.append(acc.ypseudo[tau, i])
-        noise.append(("S", i, None))
+        # every observation of the accumulator (issue #18: one per tied year)
+        for tau in np.flatnonzero(~np.isnan(acc.ypseudo[:, i])):
+            start = int(np.flatnonzero(acc.c[: tau + 1, i] == 0.0)[-1])
+            h = np.zeros(T * n)
+            for t in range(start, tau + 1):
+                h[t * n : (t + 1) * n] += acc.u[t, i] * acc.Lw[i]
+            rows.append(h)
+            mu.append(0.0)
+            y.append(acc.ypseudo[tau, i])
+            noise.append(("S", i, int(tau)))
     H = np.array(rows)
     mu = np.array(mu) + H @ mean_xi.reshape(-1)
     Rn = np.zeros((len(noise), len(noise)))
@@ -154,10 +183,11 @@ def _joint_gaussian(yobs, x, F, Q, A, Z, R, xi00, P00, acc: Accumulators):
     return ll, cond_mean.reshape(T, n), var_t
 
 
-@pytest.mark.parametrize("case", ["one", "two", "one_masked_tvF"])
+@pytest.mark.parametrize("case", ["one", "two", "one_masked_tvF", "ties", "anchor_ties_masked_tvF"])
 def test_augmented_filter_and_smoother_equal_joint_gaussian(case: str) -> None:
-    acc = _two_restrictions() if case == "two" else _window_mean(0.3, 0.05)
-    masked = case == "one_masked_tvF"
+    acc = {"two": _two_restrictions, "ties": _year_ties, "anchor_ties_masked_tvF": _anchor_and_ties}.get(
+        case, lambda: _window_mean(0.3, 0.05))()
+    masked = case.endswith("masked_tvF")
     yobs = apply_mask(_YOBS, _MISS) if masked else _YOBS
     worst = [0.0, 0.0, 0.0]
     for i in range(len(_POINTS)):
@@ -174,7 +204,9 @@ def test_augmented_filter_and_smoother_equal_joint_gaussian(case: str) -> None:
         d_var = np.max(np.abs(np.diagonal(sm["P_smooth"], axis1=1, axis2=2)[:, :_N] - var) / np.maximum(var, 1e-12))
         assert d_mean < 1e-6 and d_var < 1e-6, f"point {i}: mean {d_mean:.2e} sd, var {d_var:.2e}"
         worst = [max(worst[0], rel), max(worst[1], d_mean), max(worst[2], d_var)]
-    print(f"#17 oracle ({case}): loglik rel {worst[0]:.2e}, smoothed mean {worst[1]:.2e} sd, variance rel {worst[2]:.2e}")
+    if case.startswith(("ties", "anchor_ties")):
+        assert np.sum(~np.isnan(acc.ypseudo)) >= len(_TIE_BLOCKS)
+    print(f"#17/#18 oracle ({case}): loglik rel {worst[0]:.2e}, smoothed mean {worst[1]:.2e} sd, variance rel {worst[2]:.2e}")
 
 
 def test_the_restriction_bites() -> None:
