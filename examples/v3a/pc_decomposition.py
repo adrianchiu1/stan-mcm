@@ -140,12 +140,71 @@ def from_run(run_dir: Path) -> tuple[pd.PeriodIndex, np.ndarray, dict]:
     return dates, p, comps, meta, gap
 
 
+def annual(dates: pd.PeriodIndex, p: np.ndarray, comps: dict[str, np.ndarray]) -> pd.DataFrame:
+    """Calendar-year means per draw, then the posterior mean and 5/95% of each component."""
+    years = np.asarray(dates.year)
+    rows = []
+    for yr in np.unique(years[np.isfinite(comps["shock"]).all(axis=0) & (np.arange(len(dates)) >= 4)]):
+        m = years == yr
+        row = {"year": int(yr), "p": float(p[m].mean())}
+        for c in COMPONENTS:
+            w = comps[c][:, m].mean(axis=1)
+            row.update({f"{c}_mean": float(w.mean()), f"{c}_q05": float(np.quantile(w, 0.05)),
+                        f"{c}_q95": float(np.quantile(w, 0.95))})
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def chart(tables: dict[str, pd.DataFrame], path: Path, start: int = 2000) -> None:
+    """Annual stacked contributions (posterior means; they add up to p) with the gap's 90% band,
+    one panel per model, on one shared y-axis."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    colours = {"gap": "#257de0", "shock": "#f47230", "const": "#00b894", "init": "#f2a600"}
+    labels = {"gap": "output gap", "shock": "PC shocks", "const": "constant k", "init": "initial lags"}
+    fig, axes = plt.subplots(len(tables), 1, figsize=(12, 3.9 * len(tables)), sharex=True, sharey=True, squeeze=False)
+    for ax, (name, t) in zip(axes[:, 0], tables.items()):
+        t = t[t.year >= start]
+        pos, neg = np.zeros(len(t)), np.zeros(len(t))
+        for c in ("gap", "shock", "const", "init"):
+            v = t[f"{c}_mean"].to_numpy()
+            if np.all(np.abs(v) < 1e-12):
+                continue
+            base = np.where(v >= 0, pos, neg)
+            ax.bar(t.year, v, bottom=base, width=0.78, color=colours[c], label=labels[c], edgecolor="white", lw=1)
+            pos, neg = pos + np.maximum(v, 0), neg + np.minimum(v, 0)
+        ax.errorbar(t.year + 0.45, t.gap_mean, yerr=[t.gap_mean - t.gap_q05, t.gap_q95 - t.gap_mean], fmt="none",
+                    ecolor="#0f4a96", elinewidth=1, capsize=2, label="gap alone: 90% band")
+        ax.plot(t.year, t.p, color="#1f1f1f", marker="o", ms=4, lw=1.4, label="detrended inflation p (annual mean)")
+        ax.axhline(0, color="#6b6b6b", lw=0.7)
+        ax.set_title(name, loc="left", fontsize=10.5)
+        ax.grid(axis="y", color="#e6e6e6", lw=0.6)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+        ax.legend(frameon=False, fontsize=8.5, ncol=5, loc="upper left")
+    fig.suptitle("US detrended inflation p = pi - tau by Phillips-curve input, percentage points, annual means "
+                 "(posterior means; bars add up to p)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--preview", action="store_true", help="rstar's posterior medians, no bands")
     ap.add_argument("--run", type=Path, help="a completed stan-mcm V3a run directory")
     ap.add_argument("--out", type=Path, default=HERE / "pc_decomposition")
+    ap.add_argument("--tag", default=None, help="file prefix (default: preview or posterior)")
+    ap.add_argument("--chart", nargs="+", metavar="LABEL=ANNUAL_CSV",
+                    help="only draw the chart from annual files written by --run, e.g. V3a=a.csv V3b=b.csv")
     args = ap.parse_args()
+    if args.chart:
+        files = dict(item.split("=", 1) for item in args.chart)
+        chart({k: pd.read_csv(v) for k, v in files.items()}, args.out / "pc_decomposition.png")
+        return
     if args.preview == bool(args.run):
         raise SystemExit("give exactly one of --preview and --run")
     if args.preview:
@@ -154,12 +213,16 @@ def main() -> None:
         q = pd.DataFrame({"period": dates.astype(str), "p": p, **{c: comps[c][0] for c in COMPONENTS}})
     else:
         dates, p, comps, meta, gap = from_run(args.run)
-        tag = "posterior"
+        tag = args.tag or "posterior"
         cols = {"period": dates.astype(str), "p": p, "gap_median": np.nanmedian(gap, axis=0)}
         for c in COMPONENTS:
             for lab, qq in (("q05", 0.05), ("median", 0.5), ("q95", 0.95)):
                 cols[f"{c}_{lab}"] = np.quantile(comps[c], qq, axis=0)
+        for c in COMPONENTS:
+            cols[f"{c}_mean"] = comps[c].mean(axis=0)  # means add up to p; medians need not
         q = pd.DataFrame(cols)
+        args.out.mkdir(parents=True, exist_ok=True)
+        annual(dates, p, comps).to_csv(args.out / f"{tag}_annual.csv", index=False, float_format="%.4f")
     args.out.mkdir(parents=True, exist_ok=True)
     q.to_csv(args.out / f"{tag}_quarterly.csv", index=False, float_format="%.6f")
     s = summarise(dates, p, comps)
