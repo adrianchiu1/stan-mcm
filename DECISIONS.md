@@ -3,6 +3,23 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #21 (check): pulse dummies, c = 1 and SV on the IS and
+  PC shocks need no new code.** `tests/test_e21_v3a_checks.py` writes
+  V3a's structure in the authored grammar: the 2020Q2-Q4 pulse dummies are
+  contemporaneous exogenous regressors (`phi1*d1 + ...`, each with its own
+  normal(0, 10) coefficient); c = 1 is r* = g + z written out in the IS
+  equation (`- a_r/2*(g[-1] + z[-1] + g[-2] + z[-2])`), so no c parameter
+  and no r* state; SV on e_is and e_pi is the established block. The
+  compiled state vector is V3a's nine structural slots in V3a's order
+  (y*, y*[-1], y*[-2], g, g[-1], g[-2], z, z[-1], z[-2]); the compiled IS
+  row equals V3a's IS innovation computed from the equation at 20 random
+  points x 6 rows including the 2020Q2 pulse row (max 4.6e-13); the
+  rendered program with both SV blocks equals the Python mirror at 50
+  prior draws (max 4.7e-11), with the 2020Q2 dummy moving every point's
+  density; a 2 x 300/300 fit passes the mirror check and its dummy
+  absorbs the simulated 2020Q2 drop. V3a's SV form (fixed h_0, inverse-
+  gamma prior on the variance of the log-variance walk) is #22.
+
 - **2026-12-10 — #20 landed: filtered state output without the
   pseudo-observations (issue #20).** `smoother.kalman_filter` (the filter
   alone) and `authoring.results.compute_filtered_state_draws(run,
