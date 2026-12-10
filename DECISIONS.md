@@ -3,6 +3,23 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #18 recovery pre-registration (before any run).** Model:
+  `tests/test_restrictions_ties.py::tied_trend` -- the #17 drift trend
+  (y = tau + e_y, tau = tau[-1] + d[-1] + eta, d = d[-1] + zeta,
+  half-normal scales 1.0, 0.5, 0.1) carrying both V3a restrictions: the
+  window mean of d over 1995Q1..2009Q4 observed with sd 0.01, and a
+  `period_mean` tie of tau for each year 1995..2009 (15 years) observed at
+  the year's Q4 with sd 0.25, the target built in a fit as the year's mean
+  of y minus an auxiliary series. Design: T = 160 quarters from 1990Q1;
+  xi00 = 0.5 on d and its lag copy, 0 on tau; P00 = diag(4 on tau, 0.25
+  elsewhere); each dataset's pseudo-observations simulated from its own
+  state path plus their N(0, sd^2) noise
+  (`validation.simulate_pseudo_observations`; the design does not need the
+  data-built target, which the likelihood reads as an observed number);
+  20 datasets, 2 chains x 500/500, seed base 20261226; the recovery
+  engine's default band [0.80, 0.97] and floor. Run once; the verdict is
+  recorded as it comes.
+
 - **2026-12-10 — #17 landed: window-mean restrictions as pseudo-
   observations (issue #17; third HLW-SV-V3a capability).** Authored
   `restrictions` (`window_mean`) carried by accumulator states (shared
