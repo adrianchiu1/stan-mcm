@@ -259,8 +259,16 @@ def filtered_initial_state(compiled: CompiledModel, xi00: np.ndarray, P00: np.nd
     for name in start_at_smoothed:
         if name not in compiled.structure.state_names:
             raise ValueError(f"start_at_smoothed: {name!r} is not a state of {compiled.name!r} ({list(compiled.structure.state_names)}).")
-        head = compiled.structure.head_offset[name]
-        lag = (name, -(head + 1))
+        if compiled.structure.head_offset[name] != 0:
+            # #20 review S1: for a state carried lagged the "pre-sample value"
+            # is not defined by V3a's recipe (which starts z, carried at
+            # head 0); refused rather than guessed.
+            raise ValueError(
+                f"start_at_smoothed: state {name!r} is carried lagged (its head slot is "
+                f"{name}[-{compiled.structure.head_offset[name]}]); only a state carried at its current value can "
+                f"start at its smoothed pre-sample value."
+            )
+        lag = (name, -1)
         if lag not in labels:
             raise ValueError(
                 f"start_at_smoothed: state {name!r} carries no lag slot {lag[0]}[{lag[1]}], so its pre-sample "
@@ -274,17 +282,42 @@ def filtered_initial_state(compiled: CompiledModel, xi00: np.ndarray, P00: np.nd
     return xi0, P0
 
 
-def draw_from_filtered(xi_filt: np.ndarray, P_filt: np.ndarray, slots: Sequence[int], rng: np.random.Generator) -> np.ndarray:
+def draw_from_filtered(xi_filt: np.ndarray, P_filt: np.ndarray, slots: Sequence[int], rng: np.random.Generator,
+                       *, where: str = "") -> np.ndarray:
     """One draw per period of the ``slots`` block from N(xi_t|t, P_t|t)
-    (symmetrized, plus :data:`FILTERED_DRAW_JITTER`); ``(T, len(slots))``."""
+    (symmetrized, plus :data:`FILTERED_DRAW_JITTER`); ``(T, len(slots))``.
+    A block that is not positive definite even with the jitter is an error
+    naming the period (#20 review S2), never a silent fallback."""
     ix = np.asarray(slots, dtype=np.int64)
     T, k = xi_filt.shape[0], ix.size
     out = np.empty((T, k))
     for t in range(T):
         C = P_filt[t][np.ix_(ix, ix)]
         C = 0.5 * (C + C.T) + FILTERED_DRAW_JITTER * np.eye(k)
-        out[t] = xi_filt[t, ix] + np.linalg.cholesky(C) @ rng.standard_normal(k)
+        try:
+            chol = np.linalg.cholesky(C)
+        except np.linalg.LinAlgError as exc:
+            raise np.linalg.LinAlgError(
+                f"filtered state draw{where}: the filtered covariance block at period {t} is not positive definite "
+                f"(smallest eigenvalue {np.linalg.eigvalsh(C).min():.3e}, jitter {FILTERED_DRAW_JITTER:g})."
+            ) from exc
+        out[t] = xi_filt[t, ix] + chol @ rng.standard_normal(k)
     return out
+
+
+def filtered_moments_for_draw(compiled: CompiledModel, yobs: np.ndarray, x: np.ndarray, dm: DrawMatrices,
+                              xi00: np.ndarray, P00: np.ndarray, xi_draw: np.ndarray,
+                              start_at_smoothed: Sequence[str]) -> dict:
+    """One posterior draw's :func:`~macrotoolkit.smoother.kalman_filter` on
+    the STRUCTURAL system (no restriction pseudo-observations), at the
+    draw's own matrices -- the Z_t path built from the regressors when the
+    model has data loadings, as :func:`smoother_draws` builds it -- from the
+    :func:`filtered_initial_state` recipe."""
+    from macrotoolkit.smoother import kalman_filter
+
+    xi0, P0 = filtered_initial_state(compiled, xi00, P00, xi_draw, start_at_smoothed)
+    Z = dm.Z if dm.loadings is None else dm.loadings.path(np.asarray(x, dtype=np.float64))
+    return kalman_filter(yobs, x, dm.F, dm.Q, dm.A, Z, dm.R, xi0, P0)
 
 
 def compute_filtered_state_draws(run: AuthoredRun, *, start_at_smoothed: Sequence[str] = (),
@@ -296,22 +329,19 @@ def compute_filtered_state_draws(run: AuthoredRun, *, start_at_smoothed: Sequenc
     ``start_at_smoothed`` values is the one :func:`compute_state_draws`
     returns for the same ``seed`` (it is conditioned on the restrictions);
     the filtered draws use an independent stream."""
-    from macrotoolkit.smoother import kalman_filter
-
     c = run.compiled
     _, idx, rng, it = _draw_loop(run, seed)
-    fil_rng = np.random.default_rng([int(seed if seed is not None else run.spec.sampler.seed), 20])
+    base = int(seed if seed is not None else run.spec.sampler.seed)
+    fil_rng = np.random.default_rng([base & 0xFFFFFFFF, 20])  # review S3: any int seed
     names = state_series_names(c)
     slots = [_head_slot(c, name) for name in names]
     n, T = len(idx), run.T
     states = {name: np.empty((n, T)) for name in names}
     mean = {name: np.empty((n, T)) for name in names}
     sd = {name: np.empty((n, T)) for name in names}
-    for j, (_, dm, sim) in enumerate(it):
-        xi0, P0 = filtered_initial_state(c, run.xi00, run.P00, sim.xi_draw, start_at_smoothed)
-        Z = dm.Z if dm.loadings is None else dm.loadings.path(run.x)
-        kf = kalman_filter(run.yobs, run.x, dm.F, dm.Q, dm.A, Z, dm.R, xi0, P0)
-        drawn = draw_from_filtered(kf["xi_filt"], kf["P_filt"], slots, fil_rng)
+    for j, (i, dm, sim) in enumerate(it):
+        kf = filtered_moments_for_draw(c, run.yobs, run.x, dm, run.xi00, run.P00, sim.xi_draw, start_at_smoothed)
+        drawn = draw_from_filtered(kf["xi_filt"], kf["P_filt"], slots, fil_rng, where=f" (posterior draw {i})")
         var = np.diagonal(kf["P_filt"], axis1=1, axis2=2)
         for k, (name, slot) in enumerate(zip(names, slots)):
             states[name][j] = drawn[:, k]

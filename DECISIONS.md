@@ -3,6 +3,50 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #20 landed: filtered state output without the
+  pseudo-observations (issue #20).** `smoother.kalman_filter` (the filter
+  alone) and `authoring.results.compute_filtered_state_draws(run,
+  start_at_smoothed=..., seed=...)`: per kept posterior draw, the one-sided
+  moments E[xi_t | y_1..t] and their sds on the STRUCTURAL system -- the
+  restrictions' pseudo-observations are a prior device, not data, and are
+  not conditioned on -- at the draw's own matrices and SV paths, plus one
+  draw per period from N(xi_t|t, P_t|t) over all head slots (+1e-12 I),
+  independent across periods. HLW-SV-V3a's recipe: each state named in
+  `start_at_smoothed` starts with every slot at the draw's smoothed
+  pre-sample value (its `[-1]` slot at the first period, from the
+  restriction-conditioned DK draw that `compute_state_draws` returns for
+  the same seed) and variance 0. V3a draws (y*, g, z) only; a joint draw
+  over all head slots has the same marginal for that block. It is a
+  function, not a report module, so no existing report changes.
+  Measurements: the filter against dense joint-Gaussian conditional moments
+  given y_1..t (masked data, F_t path) <= 1.9e-10 (sd units / relative
+  variance); the per-period draw against its moments by Monte Carlo (a
+  known slot included); on a fitted run with both restrictions, the output
+  equals a direct structural filter call, its smoothed start is the run's
+  own state draw bit for bit, conditioning on the pseudo-observations and
+  the plain (xi00, P00) start both move the path (so neither is used), and
+  the data-loadings Z_t branch equals a direct call with the compiled
+  path. No recovery: the output adds no estimated quantity. **Correction
+  to the #17 and #18 pre-registrations**: "xi00 = 0.5 on d and its lag
+  copy" misdescribes the model -- d is carried at one slot (d[-1] in tau's
+  equation is the previous state, not a lag slot); the design code sets
+  0.5 on every slot named d, i.e. that one slot. The runs used the code.
+
+- **2026-12-10 — #20 numerics review, disposition.** No must-fix; the
+  reviewer confirmed the structural-only filter (accumulators are built
+  as new arrays inside `simulate_smoother_draw` and do not leak), the
+  t = 0 convention (xi_draw[0] is xi_1, whose [-1] slot is the pre-sample
+  value), the Z/SV/regressor/NaN handling identical to `smoother_draws`,
+  the joint-draw marginals and the RNG independence. Should-fix, taken:
+  (S1) a state carried lagged (head offset > 0) is refused for
+  `start_at_smoothed` -- V3a's recipe defines only a state carried at its
+  current value, so the lagged case is left undefined rather than guessed;
+  (S2) a filtered covariance block that is not positive definite even with
+  the jitter raises, naming the posterior draw and period (no silent
+  fallback); (S3) any integer seed works for the filtered stream. Tests
+  added for the loadings branch, the start recipe moving the output, the
+  carried-lagged refusal and the singular-block error.
+
 - **2026-12-10 — #19 (check): V3a's Phillips curve needs no new code.**
   The authored grammar already writes p_t = k + rho1 p_{t-1} + rho2
   mean(p_{t-2..t-4}) + b (y_{t-1} - y*_{t-1}) + e_pi: free weights (no

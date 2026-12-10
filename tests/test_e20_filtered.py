@@ -110,6 +110,62 @@ def test_filtered_initial_state_recipe() -> None:
         filtered_initial_state(c, xi00, P00, xi_draw, ["tau"])
     with pytest.raises(ValueError, match="is not a state"):
         filtered_initial_state(c, xi00, P00, xi_draw, ["zz"])
+    # review S1: a state carried lagged has no defined pre-sample start here
+    from macrotoolkit import authoring as au
+
+    lagged = au.Model(
+        "e20_carried_lagged", observables=["y"], measurement=["y = tau + 0.5*g[-1] + e_y"],
+        transition=["tau = tau[-1] + eta", "g[-1] = g[-2] + zeta"],
+        parameters={"s_y": au.half_normal(1.0), "s_eta": au.half_normal(0.5), "s_zeta": au.half_normal(0.1)},
+        shocks={"e_y": au.shock("s_y"), "eta": au.shock("s_eta"), "zeta": au.shock("s_zeta")},
+        initial_state={"tau": au.init(0.0, 5.0), "g": au.init(0.0, 1.0)},
+    ).compiled()
+    assert lagged.structure.head_offset["g"] == 1
+    n = lagged.meta.n_state
+    with pytest.raises(ValueError, match="is carried lagged"):
+        filtered_initial_state(lagged, np.zeros(n), np.eye(n), np.zeros((3, n)), ["g"])
+
+
+def test_filtered_moments_build_the_z_path_for_data_loadings() -> None:
+    """Review: the data-loadings branch (Z_t = Z0 + sum_j x_tj Zx_j) is the
+    one the run test does not reach; checked against a direct call with the
+    compiled Z path."""
+    from macrotoolkit import authoring as au
+    from macrotoolkit.authoring.results import filtered_moments_for_draw
+    from macrotoolkit.results_core import DrawMatrices
+
+    m = au.Model(
+        "e20_loadings", observables=["y"], exogenous=["w"],
+        measurement=["y = tau + beta*w + e_y"], transition=["tau = tau[-1] + eta", "beta = beta[-1] + zeta"],
+        parameters={"s_y": au.half_normal(1.0), "s_eta": au.half_normal(0.5), "s_zeta": au.half_normal(0.1)},
+        shocks={"e_y": au.shock("s_y"), "eta": au.shock("s_eta"), "zeta": au.shock("s_zeta")},
+        initial_state={"tau": au.init(0.0, 5.0), "beta": au.init(1.0, 1.0)},
+    )
+    c = m.compiled()
+    assert c.has_data_loadings
+    rng = np.random.default_rng(3)
+    T = 40
+    w = rng.normal(size=T)
+    df = __import__("pandas").DataFrame({"y": np.cumsum(rng.normal(size=T)) + 1.5 * w, "w": w})
+    yobs, x = c.regressors(c.series_arrays(df))
+    params = {"s_y": 0.7, "s_eta": 0.3, "s_zeta": 0.05}
+    dm = DrawMatrices(F=c.build_F(params), Q=c.build_Q(params), A=c.build_A(params), Z=c.build_Z(params),
+                      R=c.build_R(params), extras=dict(params), M=c.build_M(params), loadings=c.build_loadings(params))
+    xi00, P00 = np.array([0.0, 1.0]), np.diag([25.0, 1.0])
+    got = filtered_moments_for_draw(c, yobs, x, dm, xi00, P00, np.zeros((T, 2)), [])
+    want = kalman_filter(yobs, x, dm.F, dm.Q, dm.A, c.build_Z_path(params, x), dm.R, xi00, P00)
+    np.testing.assert_array_equal(got["xi_filt"], want["xi_filt"])
+    const_Z = kalman_filter(yobs, x, dm.F, dm.Q, dm.A, dm.Z, dm.R, xi00, P00)
+    assert np.max(np.abs(const_Z["xi_filt"] - want["xi_filt"])) > 1e-3  # the path matters
+
+
+def test_a_singular_block_is_an_error_naming_the_period() -> None:
+    from macrotoolkit.authoring.results import draw_from_filtered
+
+    P = np.tile(np.eye(2), (3, 1, 1))
+    P[2] = np.array([[1.0, 0.0], [0.0, -1e-6]])
+    with pytest.raises(np.linalg.LinAlgError, match="at period 2 is not positive definite"):
+        draw_from_filtered(np.zeros((3, 2)), P, [0, 1], np.random.default_rng(0), where=" (posterior draw 5)")
 
 
 @pytest.mark.authored
@@ -137,7 +193,7 @@ def test_filtered_output_on_a_run_with_restrictions(tmp_path: Path) -> None:
     assert n_draws >= 10 and fil.states["tau"].shape == (n_draws, run.T)
     np.testing.assert_array_equal(fil.draw_indices, smoothed.draw_indices)
     _, _, _, it = _draw_loop(run, 7)
-    moved = []
+    moved, started = [], []
     for j, (_, dm, sim) in enumerate(it):
         # the smoothed draw behind the start value is the run's own state draw
         np.testing.assert_array_equal(sim.xi_draw[:, _head_slot(c, "d")], smoothed.states["d"][j])
@@ -150,7 +206,11 @@ def test_filtered_output_on_a_run_with_restrictions(tmp_path: Path) -> None:
         # with the pseudo-observations the one-sided path would differ
         aug = kalman_filter(*augment_system(run.yobs, run.x, dm.F, dm.Q, dm.A, dm.Z, dm.R, xi0, P0, run.accumulators))
         moved.append(np.max(np.abs(aug["xi_filt"][:, _head_slot(c, "tau")] - fil.mean["tau"][j])))
+        # the start recipe is what the output used: the plain (xi00, P00) start differs
+        plain = kalman_filter(run.yobs, run.x, dm.F, dm.Q, dm.A, dm.Z, dm.R, run.xi00, run.P00)
+        started.append(np.max(np.abs(plain["xi_filt"][:, _head_slot(c, "d")] - fil.mean["d"][j])))
     assert min(moved) > 1e-6, moved
+    assert min(started) > 1e-6, started
     assert all(np.all(np.isfinite(v)) for v in fil.states.values())
     z = (fil.states["tau"] - fil.mean["tau"]) / fil.sd["tau"]
     assert abs(float(np.mean(z))) < 0.2 and 0.8 < float(np.std(z)) < 1.2
