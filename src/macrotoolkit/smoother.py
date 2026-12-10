@@ -304,6 +304,13 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
     update, for t = 1..T. Cholesky of the innovation covariance for both
     the quadratic form and the log-determinant; every covariance explicitly
     re-symmetrized.
+
+    E7 (missing observations, issue #15): a NaN in ``yobs[t, j]`` marks row
+    j missing at t; the update keeps only the observed rows of ``yobs``,
+    ``A'x_t``, ``Z[t]`` and ``R[t]`` (nothing observed: the filtered state
+    is the prediction) -- the Stan core's multi-indexing, in the same
+    operation order. With every row observed the original arrays are used
+    as before (pinned exactly by tests/fixtures/g1/pre_mask_loglik.csv).
     """
     T = yobs.shape[0]
     m = yobs.shape[1]
@@ -317,32 +324,62 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
     xi_tt = xi00.copy()
     P_tt = P00.copy()
     loglik = 0.0
+    obs_idx = np.empty(m, np.int64)
 
     for t in range(T):
         xi_tp = F @ xi_tt
         P_tp = F @ P_tt @ F.T + Q[t]
         P_tp = 0.5 * (P_tp + P_tp.T)
 
-        err = yobs[t] - A.T @ x[t] - Z[t] @ xi_tp
-        S = Z[t] @ P_tp @ Z[t].T + R[t]
-        S = 0.5 * (S + S.T)
-        L = np.linalg.cholesky(S)
+        # E7 (missing observations): the rows observed at t are those whose
+        # yobs entry is not NaN. All observed -> the pre-E7 arithmetic on the
+        # original arrays (no copies), bit for bit; none -> no update; some
+        # -> the same steps on the selected rows (the Stan core's
+        # multi-indexing).
+        m_t = 0
+        for j in range(m):
+            if not np.isnan(yobs[t, j]):
+                obs_idx[m_t] = j
+                m_t += 1
 
-        # log det S = 2 * sum(log(diag(L)));  quadratic form via L^-1 err.
-        logdet = 0.0
-        for i in range(m):
-            logdet += np.log(L[i, i])
-        logdet *= 2.0
-        u = np.linalg.solve(L, err)  # lower-triangular solve
-        quad = u @ u
-        loglik += -0.5 * (m * LOG_2PI + logdet + quad)
-
-        # Gain K = P Z' S^-1 via the Cholesky factor.
-        ZP = Z[t] @ P_tp  # (m, n)
-        K = np.linalg.solve(L.T, np.linalg.solve(L, ZP)).T  # (n, m)
-        xi_tt = xi_tp + K @ err
-        P_tt = P_tp - K @ ZP
-        P_tt = 0.5 * (P_tt + P_tt.T)
+        if m_t == m:
+            err = yobs[t] - A.T @ x[t] - Z[t] @ xi_tp
+            S = Z[t] @ P_tp @ Z[t].T + R[t]
+            Zo = Z[t]
+        elif m_t > 0:
+            o = obs_idx[:m_t]
+            ax = A.T @ x[t]
+            Zo = np.empty((m_t, n))
+            So = np.empty((m_t, m_t))
+            yo = np.empty(m_t)
+            axo = np.empty(m_t)
+            for a in range(m_t):
+                yo[a] = yobs[t, o[a]]
+                axo[a] = ax[o[a]]
+                for b in range(n):
+                    Zo[a, b] = Z[t, o[a], b]
+                for b in range(m_t):
+                    So[a, b] = R[t, o[a], o[b]]
+            err = yo - axo - Zo @ xi_tp
+            S = Zo @ P_tp @ Zo.T + So
+        if m_t > 0:
+            S = 0.5 * (S + S.T)
+            L = np.linalg.cholesky(S)
+            logdet = 0.0
+            for i in range(m_t):
+                logdet += np.log(L[i, i])
+            logdet *= 2.0
+            u = np.linalg.solve(L, err)
+            quad = u @ u
+            loglik += -0.5 * (m_t * LOG_2PI + logdet + quad)
+            ZP = Zo @ P_tp
+            K = np.linalg.solve(L.T, np.linalg.solve(L, ZP)).T
+            xi_tt = xi_tp + K @ err
+            P_tt = P_tp - K @ ZP
+            P_tt = 0.5 * (P_tt + P_tt.T)
+        else:
+            xi_tt = xi_tp.copy()
+            P_tt = P_tp.copy()
 
         if want_states:
             xi_pred[t] = xi_tp
@@ -730,6 +767,8 @@ def recover_shocks(
     lw_sv-specific slot arithmetic this generalizes; for lw_sv the two
     are bit-identical, pinned by tests/test_smoother_sim.py) -- see that
     function's boundary note about w_0's lag-copy rows.
+    E7: a measurement shock is NaN where its observation is missing (it is
+    not identified by the data there); state shocks are unaffected.
     Returns ``({state_shock: (T,)}, {measurement_shock: (T,)})``."""
     xi_prev = np.vstack([xi00[None, :], xi_draw[:-1]])
     w = xi_draw - xi_prev @ F.T
@@ -938,6 +977,13 @@ def simulate_smoother_draw(
     xi_plus, y_plus = _simulate_plus_path(
         F, Q, A, Z, R_path, x, xi00, P00, rng, zero_noise=zero_noise
     )
+    # E7: the plus data carry the REAL data's missing pattern, so both
+    # smooths apply the same (masked) linear smoothing operator and the DK
+    # identity holds with missing rows (Durbin & Koopman 2012, s. 4.10).
+    # Complete data: no NaN, y_plus untouched (the pre-E7 path exactly).
+    missing = np.isnan(yobs)
+    if missing.any():
+        y_plus = np.where(missing, np.nan, y_plus)
     xi_plus_smooth = kalman_smoother(y_plus, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
 
     xi_draw = xi_smooth - xi_plus_smooth + xi_plus

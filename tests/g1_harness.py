@@ -102,6 +102,15 @@ Z_PATH_SEED = 20260906
 Z_PATH_RW_SD = 0.05
 PRE_ZT_FIXTURE = "fixtures/g1/pre_zt_stan_loglik.csv"
 
+#: E7 (missing observations, issue #15): the sparse observation pattern of
+#: the masked G1 paths (one pattern shared by all points; ~30% of cells
+#: missing, plus forced rows with nothing / only y / only pi observed), and
+#: the pin captured from the UNTOUCHED pre-E7 tree (Stan and Python, all
+#: seven paths; scripts/capture_g1_pin.py).
+MASK_SEED = 20261210
+MASK_FRACTION = 0.3
+PRE_MASK_FIXTURE = "fixtures/g1/pre_mask_loglik.csv"
+
 
 def _is_stationary_ar2(a1: float, a2: float) -> bool:
     """AR(2) stationarity triangle for `gap_t = a1*gap_{t-1} + a2*gap_{t-2}
@@ -430,6 +439,63 @@ def generate_z_scales(points: list[dict], t: int, seed: int = Z_PATH_SEED) -> np
     return zs
 
 
+def generate_mask(t: int, seed: int = MASK_SEED) -> np.ndarray:
+    """(t, 2) bool MISSING pattern for the masked G1 paths (E7): each cell
+    missing with probability MASK_FRACTION, then three rows forced so every
+    branch of the row selection runs -- row 3 nothing observed, row 5 only
+    y (pi missing), row 8 only pi (y missing); row 0 fully observed."""
+    rng = np.random.default_rng(seed)
+    miss = rng.random((t, 2)) < MASK_FRACTION
+    miss[0] = (False, False)
+    miss[3] = (True, True)
+    miss[5] = (False, True)
+    miss[8] = (True, False)
+    return miss
+
+
+def apply_mask(yobs: np.ndarray, miss: np.ndarray) -> np.ndarray:
+    """``yobs`` with the missing cells set to NaN (the E7 convention)."""
+    return np.where(miss, np.nan, yobs)
+
+
+def python_kf_loglik_mask(params: dict, miss: np.ndarray, data: SyntheticKFData) -> float:
+    """Python mirror of the MASKED constant-matrix KF (E7): the G1 synthetic
+    data with the ``miss`` cells set to NaN."""
+    from macrotoolkit.smoother import (
+        build_lw_matrices,
+        build_lw_regressors,
+        default_initial_state,
+        kalman_loglik,
+    )
+
+    yobs, x = build_lw_regressors(data.y, data.pi, data.r)
+    F, Q, A, Z, R = build_lw_matrices(params, c=params.get("c", C_FIXED))
+    xi00, P00 = default_initial_state(float(data.y[4]))
+    return kalman_loglik(apply_mask(yobs, miss), x, F, Q, A, Z, R, xi00, P00)
+
+
+def python_kf_loglik_masktvzqr(params: dict, miss: np.ndarray, zs: np.ndarray, hq: np.ndarray, h: np.ndarray,
+                               data: SyntheticKFData) -> float:
+    """Python mirror of the MASKED full time-varying core (E7 with the S9
+    Z_t, S6 Q_t and S3 R_t paths together)."""
+    from macrotoolkit.smoother import (
+        build_lw_matrices,
+        build_lw_regressors,
+        default_initial_state,
+        kalman_loglik,
+    )
+
+    yobs, x = build_lw_regressors(data.y, data.pi, data.r)
+    F, _, A, Z, _ = build_lw_matrices(params, c=params.get("c", C_FIXED))
+    xi00, P00 = default_initial_state(float(data.y[4]))
+    T = yobs.shape[0]
+    R_path = np.zeros((T, 2, 2))
+    R_path[:, 0, 0] = np.exp(h[:, 0])
+    R_path[:, 1, 1] = np.exp(h[:, 1])
+    return kalman_loglik(apply_mask(yobs, miss), x, F, _lw_Q_path_from_g_logvar(params, hq), A, _lw_Z_path(Z, zs),
+                         R_path, xi00, P00)
+
+
 def _lw_Z_path(Z: np.ndarray, zs: np.ndarray) -> np.ndarray:
     """(T, 2, 7) Z path: Z with entry (0, 0) replaced by zs_t and entry
     (1, 1) multiplied by zs_t -- the same two assignments the Stan harness
@@ -509,7 +575,9 @@ def stan_kf_loglik_batch(
     q_paths: np.ndarray | None = None,
     q_sv_inputs: dict | None = None,
     z_scales: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    miss: np.ndarray | None = None,
+    with_mask: bool = False,
+) -> tuple[np.ndarray, ...]:
     """Evaluate the Stan-side KF log-likelihoods at every parameter point in
     one compile + one fixed_param run of the G1 harness program
     (stan/templates/g1_loglik_harness.stan.j2), which builds the system
@@ -523,7 +591,10 @@ def stan_kf_loglik_batch(
     and the production Q_t SV composition at `q_sv_inputs` (default
     `generate_q_sv_inputs`), and -- S9 -- `loglik_tvz` (the Z_t path at
     `z_scales`, default `generate_z_scales`; constant Q, R) and
-    `loglik_tvzqr` (Z_t with Q_t and R_t together).
+    `loglik_tvzqr` (Z_t with Q_t and R_t together). With ``with_mask``
+    (E7) two more arrays follow: `loglik_mask` (the constant path on the
+    data with the ``miss`` cells missing, default `generate_mask`) and
+    `loglik_masktvzqr` (the full time-varying core on the same pattern).
 
     `sig_figs=18`: CmdStan writes draws as CSV with 6 significant figures by
     default, which alone would exceed G1's 1e-8 tolerance for any
@@ -546,6 +617,8 @@ def stan_kf_loglik_batch(
         q_sv_inputs = generate_q_sv_inputs(points, yobs.shape[0])
     if z_scales is None:
         z_scales = generate_z_scales(points, yobs.shape[0])
+    if miss is None:
+        miss = generate_mask(yobs.shape[0])
 
     source = render_stan_source("g1_loglik_harness.stan.j2", {})
     model, _ = compile_model(source)
@@ -564,6 +637,7 @@ def stan_kf_loglik_batch(
             "hq": q_paths,
             **q_sv_inputs,
             "zscale": z_scales,
+            "miss": miss.astype(int),
         },
         fixed_param=True,
         chains=1,
@@ -572,7 +646,7 @@ def stan_kf_loglik_batch(
         sig_figs=18,
         show_progress=False,
     )
-    return (
+    out = (
         fit.stan_variable("loglik")[0],
         fit.stan_variable("loglik_tv")[0],
         fit.stan_variable("loglik_sv")[0],
@@ -581,6 +655,9 @@ def stan_kf_loglik_batch(
         fit.stan_variable("loglik_tvz")[0],
         fit.stan_variable("loglik_tvzqr")[0],
     )
+    if with_mask:
+        out = out + (fit.stan_variable("loglik_mask")[0], fit.stan_variable("loglik_masktvzqr")[0])
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,7 @@ from typing import Any, Callable, Type
 from pydantic import BaseModel
 
 from specs.schema.authored import AuthoredOptions, AuthoredOutputs
+from specs.schema.authored import missing_allowed as _authored_missing_allowed
 from specs.schema.authored import required_mapping as _authored_required_mapping
 from specs.schema.local_level import LocalLevelOptions
 from specs.schema.lw_sv import LwSvOptions, LwSvOutputs
@@ -85,6 +86,10 @@ class FamilyEntry:
       family: its observables + exogenous series), a plain callable
       ``(options) -> tuple[str, ...]`` consulted instead of the static
       ``required_mapping``.
+    - ``missing_allowed`` (E7, issue #15): a plain callable ``(options) ->
+      tuple[str, ...]`` naming the ``data.mapping`` keys whose data may
+      have empty cells (the filter skips them row by row); ``None`` = no
+      missing data (the loader rejects any empty cell, the pre-E7 rule).
     """
 
     options_model: Type[BaseModel]
@@ -103,6 +108,13 @@ class FamilyEntry:
     validation_suite: str | None = None
     display_name: str | None = None
     dynamic_required_mapping: Callable[[Any], tuple[str, ...]] | None = None
+    missing_allowed: Callable[[Any], tuple[str, ...]] | None = None
+
+    def missing_allowed_for(self, options: Any) -> tuple[str, ...]:
+        """The ``data.mapping`` keys whose data may have empty cells."""
+        if self.missing_allowed is None:
+            return ()
+        return tuple(self.missing_allowed(options))
 
     def required_mapping_for(self, options: Any) -> tuple[str, ...]:
         """The ``data.mapping`` keys this family needs for ``options``."""
@@ -225,6 +237,7 @@ FAMILY_REGISTRY: dict[str, FamilyEntry] = {
         validation_suite="macrotoolkit.authoring.validation:suite_for",
         display_name="Authored model",
         dynamic_required_mapping=_authored_required_mapping,
+        missing_allowed=_authored_missing_allowed,
     ),
 }
 

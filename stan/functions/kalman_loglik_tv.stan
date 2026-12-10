@@ -38,12 +38,22 @@
 // to the pre-S9 constant-Z filter's, so constant-case likelihoods are
 // unchanged to output resolution (pinned by tests/test_g1_mirror.py:
 // tests/fixtures/g1/pre_qt_stan_loglik.csv, pre_zt_stan_loglik.csv).
+//
+// Missing observations (E7, issue #15): a NaN in yobs[t, j] marks row j as
+// missing at t. Each period's update keeps only the observed rows of yobs,
+// A'x_t, Z[t] and R[t] (multi-indexing; a period with nothing observed
+// keeps the prediction). No signature changed: complete data select every
+// row, and the arithmetic is the pre-E7 filter's operation for operation
+// (pinned exactly by tests/fixtures/g1/pre_mask_loglik.csv, all seven G1
+// paths).
 
 /**
  * Kalman-filter log-likelihood, time-varying state-innovation covariance,
  * measurement loadings AND measurement covariance (the core).
  *
- * @param yobs T x m observations (row t = observation vector at t)
+ * @param yobs T x m observations (row t = observation vector at t); a NaN
+ *             entry marks a MISSING observation (E7): that row is left out
+ *             of period t's update
  * @param x    T x k exogenous regressors entering the measurement equation
  * @param F    n x n state transition
  * @param Q    array of T n x n state innovation covariances (Q[t] used at t)
@@ -79,20 +89,41 @@ real kalman_loglik(matrix yobs, matrix x,
     matrix[n, n] P_tp = F * P_tt * F' + Q[t];
     P_tp = 0.5 * (P_tp + P_tp');
 
-    vector[m] err = yobs[t]' - A' * x[t]' - Z[t] * xi_tp;
-    matrix[m, m] S = Z[t] * P_tp * Z[t]' + R[t];
-    S = 0.5 * (S + S');
-    matrix[m, m] L = cholesky_decompose(S);
+    // E7 (missing observations): the rows observed at t are those whose
+    // yobs entry is not NaN; the update uses only those rows of yobs, A'x,
+    // Z[t] and R[t]. With every row observed the selection is the identity
+    // and the arithmetic is the pre-E7 filter's, operation for operation.
+    int m_t = 0;
+    array[m] int obs_all;
+    for (j in 1:m) {
+      if (!is_nan(yobs[t, j])) {
+        m_t += 1;
+        obs_all[m_t] = j;
+      }
+    }
+    if (m_t == 0) {
+      // nothing observed: the filtered state is the prediction
+      xi_tt = xi_tp;
+      P_tt = P_tp;
+    } else {
+      array[m_t] int o = obs_all[1:m_t];
+      vector[m] ax = A' * x[t]';
+      matrix[m_t, n] Zo = Z[t][o];
+      vector[m_t] err = yobs[t, o]' - ax[o] - Zo * xi_tp;
+      matrix[m_t, m_t] S = Zo * P_tp * Zo' + R[t][o, o];
+      S = 0.5 * (S + S');
+      matrix[m_t, m_t] L = cholesky_decompose(S);
 
-    vector[m] u = mdivide_left_tri_low(L, err);
-    ll += -0.5 * (m * log(2 * pi()) + 2 * sum(log(diagonal(L))) + dot_self(u));
+      vector[m_t] u = mdivide_left_tri_low(L, err);
+      ll += -0.5 * (m_t * log(2 * pi()) + 2 * sum(log(diagonal(L))) + dot_self(u));
 
-    matrix[m, n] ZP = Z[t] * P_tp;
-    // K = P Z' S^-1 = (L^-1 ZP)' L^-1, using only triangular solves.
-    matrix[n, m] K = mdivide_right_tri_low(mdivide_left_tri_low(L, ZP)', L);
-    xi_tt = xi_tp + K * err;
-    P_tt = P_tp - K * ZP;
-    P_tt = 0.5 * (P_tt + P_tt');
+      matrix[m_t, n] ZP = Zo * P_tp;
+      // K = P Z' S^-1 = (L^-1 ZP)' L^-1, using only triangular solves.
+      matrix[n, m_t] K = mdivide_right_tri_low(mdivide_left_tri_low(L, ZP)', L);
+      xi_tt = xi_tp + K * err;
+      P_tt = P_tp - K * ZP;
+      P_tt = 0.5 * (P_tt + P_tt');
+    }
   }
   return ll;
 }

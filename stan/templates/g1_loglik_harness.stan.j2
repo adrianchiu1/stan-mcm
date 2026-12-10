@@ -47,6 +47,12 @@
 //   own Z_t composition (gated in tests/test_s9_stan.py); constant Q, R.
 // - `loglik_tvzqr` exercises the FULL core signature: the Z_t path with
 //   the S6 Q_t path and the S3 R_t path together.
+//
+// E7 additions (missing observations, issue #15):
+// - `loglik_mask` / `loglik_masktvzqr`: the constant path and the full
+//   time-varying core on the same data with the `miss` cells set to NaN
+//   (the filter's missing-observation convention) -- a sparse pattern with
+//   a period where nothing is observed and periods where only one row is.
 
 functions {
 {% include "functions/ssm_matrices_lw.stan" %}
@@ -75,6 +81,16 @@ data {
   vector[n_points] sigma_h_z;       // per-point z log-variance RW scales
   matrix[n_points, T] nu_z;         // per-point z SV innovations
   matrix[n_points, T] zscale;       // per-point Z_t scale factors (Z_t path)
+  array[T, 2] int<lower=0, upper=1> miss;  // E7: 1 = the cell is missing
+}
+
+transformed data {
+  matrix[T, 2] yobs_m = yobs;       // E7: missing cells are NaN
+  for (t in 1:T) {
+    for (j in 1:2) {
+      if (miss[t, j] == 1) yobs_m[t, j] = not_a_number();
+    }
+  }
 }
 
 generated quantities {
@@ -85,6 +101,8 @@ generated quantities {
   vector[n_points] loglik_svq;
   vector[n_points] loglik_tvz;
   vector[n_points] loglik_tvzqr;
+  vector[n_points] loglik_mask;
+  vector[n_points] loglik_masktvzqr;
   for (i in 1:n_points) {
     matrix[7, 7] Q = lw_Q(params[i, 6], params[i, 7], params[i, 8]);
     matrix[6, 2] A = lw_A(params[i, 1], params[i, 2], params[i, 3],
@@ -139,5 +157,10 @@ generated quantities {
                                   lw_R(params[i, 9], params[i, 10]),
                                   xi00, P00);
     loglik_tvzqr[i] = kalman_loglik(yobs, x, lw_F(), Qt, A, Zt, Rt, xi00, P00);
+    // E7: the same filters on the masked data.
+    loglik_mask[i] = kalman_loglik(yobs_m, x, lw_F(), Q, A, Z,
+                                   lw_R(params[i, 9], params[i, 10]),
+                                   xi00, P00);
+    loglik_masktvzqr[i] = kalman_loglik(yobs_m, x, lw_F(), Qt, A, Zt, Rt, xi00, P00);
   }
 }

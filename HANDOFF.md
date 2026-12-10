@@ -266,11 +266,12 @@ and structural derivation in `specs/schema/equations.py`,
 
 ## Environment (fresh container recipe)
 
-- `uv tool install pytest --with cmdstanpy --with numba --with arviz
+- `uv tool install pytest --with cmdstanpy --with numba --with 'arviz<1'
   --with pydantic --with jinja2 --with matplotlib --with pyyaml --with
   pandas --with click --with h5netcdf --with openpyxl --with scipy
   --with nbformat --with nbclient --with ipykernel --with xlrd --with
-  openpyxl --with-editable .` (S9: `xlrd`/`openpyxl` for the handbook's
+  openpyxl --with-editable .` (E7, 2026-12-10: pin `arviz<1` -- arviz 1.x
+  breaks `from_cmdstanpy` in `mtk.fit`) (S9: `xlrd`/`openpyxl` for the handbook's
   `.xls`/`.xlsx` data files -- only `make_data.py` needs them)
   (add `~/.local/share/uv/tools/pytest/bin` to `PATH`; use that venv's
   `python` for scripts).

@@ -53,7 +53,8 @@ def suite_for(spec_or_path, *, base_dir: str | Path | None = None, data=None, n_
     (a ``RunSpec`` or a spec YAML path; ``data`` may be a DataFrame
     standing in for ``data.file``): the fast tier -- ``mirror`` (G1's shape,
     ``n_mirror_points`` prior draws of the production render) and
-    ``hd_identity`` (G6's shape at stationary prior points)."""
+    ``hd_identity`` (G6's shape at stationary prior points; not for a model
+    declaring missing observables, E7, which has no HD module)."""
     from macrotoolkit.validation.suite import ValidationSuite, hd_identity_gate, mirror_gate
 
     spec = _as_spec(spec_or_path)
@@ -72,13 +73,12 @@ def suite_for(spec_or_path, *, base_dir: str | Path | None = None, data=None, n_
 
     from macrotoolkit.authoring.results import hd_reconstruction_error
 
-    return ValidationSuite(
-        family=f"authored:{compiled.name}",
-        gates=(
-            mirror_gate("authored", spec_builder, df_builder, n_points=n_mirror_points),
-            hd_identity_gate("authored", spec_builder, df_builder, hd_reconstruction_error),
-        ),
-    )
+    gates = [mirror_gate("authored", spec_builder, df_builder, n_points=n_mirror_points)]
+    # E7: a model with observables that may be missing has no HD module
+    # (results.hd_unavailable_reason), so the G6-shaped gate does not apply.
+    if not compiled.options.missing:
+        gates.append(hd_identity_gate("authored", spec_builder, df_builder, hd_reconstruction_error))
+    return ValidationSuite(family=f"authored:{compiled.name}", gates=tuple(gates))
 
 
 # ---------------------------------------------------------------------------

@@ -88,6 +88,12 @@ def _hd_compute(run):
     return compute_historical_decomposition_draws(run)
 
 
+def _hd_available(run):
+    from macrotoolkit.authoring.results import hd_unavailable_reason
+
+    return hd_unavailable_reason(run.compiled)
+
+
 def _hd_plot(hdd, run):
     from macrotoolkit.authoring.plots import plot_historical_decomposition
 
@@ -155,5 +161,6 @@ OUTPUT_MODULES: tuple[OutputModule, ...] = (
                 if run.meta.coefficient_shocks else ""
             )
         ),
+        available=_hd_available,
     ),
 )

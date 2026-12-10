@@ -74,6 +74,10 @@ def load_run_dataframe(run_dir: Path, spec: RunSpec) -> pd.DataFrame:
         )
     dates = pd.to_datetime(raw_df[spec.data.date_column])
     df = pd.DataFrame({"date": dates})
+    from specs.schema import get_family
+
+    # E7: the family's declared missing-allowed keys may have empty cells.
+    may_be_missing = set(get_family(spec.model.family).missing_allowed_for(spec.model.options))
     for model_var, csv_col in spec.data.mapping.items():
         if csv_col not in raw_df.columns:
             raise ValueError(
@@ -81,7 +85,8 @@ def load_run_dataframe(run_dir: Path, spec: RunSpec) -> pd.DataFrame:
                 f"{csv_path}. Available columns: {list(raw_df.columns)}."
             )
         series = pd.to_numeric(raw_df[csv_col], errors="coerce")
-        if series.isna().any():
+        bad = (series.isna() & raw_df[csv_col].notna()) if model_var in may_be_missing else series.isna()
+        if bad.any():
             raise ValueError(
                 f"data.mapping[{model_var!r}] = {csv_col!r} in {csv_path} "
                 f"has missing/non-numeric values -- this should be "

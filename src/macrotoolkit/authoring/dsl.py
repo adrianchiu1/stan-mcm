@@ -92,6 +92,7 @@ class Model:
         initial_state: Mapping[str, dict] | None = None,
         exogenous: list[str] | None = None,
         forecast_rules: Mapping[str, dict] | None = None,
+        missing: list[str] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -102,6 +103,7 @@ class Model:
             "shocks": {k: dict(v) for k, v in shocks.items()},
             "initial_state": {k: dict(v) for k, v in (initial_state or {}).items()},
             "forecast_rules": {k: dict(v) for k, v in (forecast_rules or {}).items()},
+            "missing": list(missing or []),
         }
         self.options = AuthoredOptions.model_validate(raw)
 

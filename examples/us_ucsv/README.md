@@ -38,6 +38,11 @@ constant-Z regression pin is exact; the mirror check and G6 are green).
 The run record below (`f2b48ebc98a4`) is the S6-program run and remains
 a valid immutable record under that identity.
 
+**E7 identity note.** The shared filter gained missing-observation support
+in E7 (issue #15; DECISIONS.md 2026-12-10); `spec.yaml` now identifies as
+`67379ab963e2` (`spec_full_vintage.yaml`: `f80934db9d32`) -- numerics
+unchanged (the pre-E7 pin is exact on all seven G1 paths, Stan and Python).
+
 ## Run record (2026-09-04, run `f2b48ebc98a4`, 1960Q1–2019Q4, T = 240)
 
 Estimated through the notebook API first (`mtk.fit`), then `mtk run

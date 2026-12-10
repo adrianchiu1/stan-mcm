@@ -29,9 +29,14 @@ initial conditions; priors from the menu the existing templates stamp
 A STATE multiplied by a lagged observable, a ``mean()`` of one
 observable or an exogenous series (S9 E4: a time-varying coefficient,
 compiled to a data-dependent loading ``Z_t``) is allowed in a measurement
-equation. Nonlinearities beyond that one bilinear shape, regime
-switching, missing data, mixed frequency, time-varying transitions and
-exact-diffuse initialization are rejected with a message.
+equation. Missing observations (E7, issue #15): an observable listed in
+``missing`` may have empty cells in the data file; the filter skips those
+rows period by period. Such a series may not enter the model as DATA (a
+lag, a ``mean()``, the data factor of a product, a ``first_obs`` initial
+mean or a ``log_var_diff`` anchor) -- the rejection names the use.
+Nonlinearities beyond that one bilinear shape, regime switching, mixed
+frequency, time-varying transitions and exact-diffuse initialization are
+rejected with a message.
 """
 from __future__ import annotations
 
@@ -225,6 +230,8 @@ class AuthoredOptions(BaseModel):
     shocks: dict[str, ShockSpec]
     initial_state: dict[str, InitialStateSpec]
     forecast_rules: dict[str, ForecastRule] = Field(default_factory=dict)
+    #: E7: observables whose data may have missing (empty) cells.
+    missing: list[str] = Field(default_factory=list)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
 
@@ -302,6 +309,27 @@ class AuthoredOptions(BaseModel):
                             f"model.options.forecast_rules[{name!r}].terms key {key!r} is not a state slot; "
                             f"slots: {[f'{n}[{o}]' if o else n for n, o in structure.state_labels]}."
                         )
+        # E7: observables that may be missing are measured, never used as data.
+        if len(set(self.missing)) != len(self.missing):
+            raise ValueError(f"model.options.missing has duplicate entries: {self.missing!r}.")
+        for name in self.missing:
+            if name not in self.observables:
+                raise ValueError(f"model.options.missing: {name!r} is not an observable ({list(self.observables)}).")
+            uses = [
+                (f"{fb[1]}[-{fb[2]}]" if fb[0] == "obs_lag" else "mean(" + ", ".join(f"{fb[1]}[-{k}]" for k in fb[2]) + ")")
+                for fb in structure.feedback_map
+                if fb[0] in ("obs_lag", "obs_lag_mean") and fb[1] == name
+            ]
+            uses += [f"initial_state[{s!r}].mean.first_obs" for s, init in self.initial_state.items()
+                     if isinstance(init.mean, FirstObs) and init.mean.first_obs == name]
+            uses += [f"shocks[{sh!r}].sv.mu_h0 (log_var_diff)" for sh, decl in self.shocks.items()
+                     if decl.sv is not None and isinstance(decl.sv.mu_h0, LogVarDiffAnchor) and decl.sv.mu_h0.series == name]
+            if uses:
+                raise ValueError(
+                    f"model.options.missing: observable {name!r} may have missing cells, so it cannot enter the model as "
+                    f"data; it is used as {uses}. A missing cell is skipped by the filter's row selection (E7), but a "
+                    f"regressor, an initial-state anchor or an SV anchor would need its value."
+                )
         self._structure = structure
         return self
 
@@ -376,3 +404,10 @@ def required_mapping(options: AuthoredOptions) -> tuple[str, ...]:
     """The ``data.mapping`` keys an authored model needs: its observables
     and exogenous series (the registry's ``dynamic_required_mapping``)."""
     return tuple(options.observables) + tuple(options.exogenous)
+
+
+def missing_allowed(options: AuthoredOptions) -> tuple[str, ...]:
+    """The ``data.mapping`` keys whose data may have empty cells (E7): the
+    model's declared ``missing`` observables (the registry's
+    ``missing_allowed``)."""
+    return tuple(options.missing)

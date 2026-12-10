@@ -215,3 +215,22 @@ needed — the diagnostics will reproduce the S5 table above, as every
 previous identity migration did. Every S6 fit additionally records the
 automatic Stan-vs-Python KF mirror check in `diagnostics.json` and the
 report header.
+
+## E7: missing-observation support re-identifies every lw_sv spec once more
+
+E7 (issue #15, DECISIONS.md 2026-12-10) taught the shared Kalman filter to
+skip missing observations (a NaN in `yobs` drops that row from the period's
+update). The filter text is inlined into every rendered program, so every
+lw_sv spec identifies differently once more -- **numerics unchanged**: on
+complete data the row selection is the identity, and the Stan AND Python
+log-likelihoods at G1's 50 points on all seven paths reproduce the pre-E7
+values EXACTLY (difference 0.0; `tests/fixtures/g1/pre_mask_loglik.csv`).
+Identity lineage (computed without sampling; the method reproduces the S9
+column exactly from the pre-E7 tree):
+
+| Spec | S9 identity | E7 identity |
+|---|---|---|
+| `spec_sv.yaml` | `08e472b94cda` | `bc12bd0ab543` |
+| `spec_sv_full_vintage.yaml` | `cd4a876dd00e` | `db321d689eb4` |
+| `spec.yaml` (no SV) | `5b6e46d54c88` | `adadb91f9f83` |
+| `spec_full_vintage.yaml` (no SV) | `39e70ef8cf85` | `d55ca04fe058` |

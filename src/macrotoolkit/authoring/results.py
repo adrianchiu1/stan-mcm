@@ -434,6 +434,20 @@ class MixedMeasurementNoise:
         return eps
 
 
+def hd_unavailable_reason(compiled: CompiledModel) -> str | None:
+    """``None`` unless the model declares observables that may be missing
+    (E7): the historical decomposition reconstructs every observable per
+    period from the bars, and a missing cell has no value to reconstruct
+    and no identified measurement shock, so the module is omitted."""
+    if compiled.options.missing:
+        return (
+            f"the historical decomposition reconstructs every observable in every period, but "
+            f"{list(compiled.options.missing)} may be missing (model.options.missing): a missing cell has no value to "
+            f"decompose and no identified measurement shock."
+        )
+    return None
+
+
 def fan_unavailable_reason(compiled: CompiledModel) -> str | None:
     """``None`` when every exogenous series the feedback map references
     has a declared forecast rule; else the reason the fan chart is

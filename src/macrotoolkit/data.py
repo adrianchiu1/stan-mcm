@@ -115,9 +115,24 @@ def load_data(spec: RunSpec, spec_path: Path | None = None, *, base_dir: Path | 
             f"could not be parsed as dates: {exc}"
         ) from exc
 
+    # E7 (issue #15): a family may declare mapping keys whose data may have
+    # EMPTY cells (the filter skips them row by row); a non-numeric entry is
+    # still an error, and every other key keeps the no-missing rule.
+    from specs.schema import get_family
+
+    may_be_missing = set(get_family(spec.model.family).missing_allowed_for(spec.model.options))
     df = pd.DataFrame({"date": dates})
     for model_var, csv_col in spec.data.mapping.items():
         series = pd.to_numeric(raw_df[csv_col], errors="coerce")
+        if model_var in may_be_missing:
+            n_bad = int((series.isna() & raw_df[csv_col].notna()).sum())
+            if n_bad:
+                raise ValueError(
+                    f"data.mapping[{model_var!r}] = {csv_col!r} in {data_path} has {n_bad} non-numeric value(s). "
+                    f"It may have EMPTY cells (declared missing), but every entry present must be a number."
+                )
+            df[model_var] = series
+            continue
         n_bad = int(series.isna().sum())
         if n_bad:
             raise ValueError(

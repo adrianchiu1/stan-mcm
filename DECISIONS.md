@@ -3,6 +3,80 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — E7 landed: missing observations in the shared filter
+  (issue #15; the first of the eight HLW-SV-V3a capabilities).** Baseline
+  at start (fresh container, CmdStan 2.36.0, arviz pinned < 1 -- a fresh
+  install pulled arviz 1.3, whose `from_cmdstanpy` breaks `mtk.fit`; the
+  environment recipe now needs `'arviz<1'`): the fast suite on the
+  untouched tree gave **448 passed, 2 failed**, both pre-existing and
+  environment-dependent, left alone: `test_s8_var.py::
+  test_minnesota_priors_reproduce_the_handbook_example1_H_matrix` (a prior
+  sd differing in the last ulp, 0.8697385375641574 vs ...573, compared with
+  `==`) and `test_fan_charts.py::test_sv_run_bands_widen_with_horizon` (a
+  Monte Carlo variance comparison, 0.506 vs 0.517). What was decided and
+  measured:
+  (1) **Convention.** A NaN in `yobs[t, j]` marks a missing cell; no
+  signature changed (no mask argument): the core counts the observed rows
+  each period and multi-indexes `yobs`, `A'x_t`, `Z[t]`, `R[t]`; nothing
+  observed keeps the prediction. The Python mirror uses the ORIGINAL arrays
+  when every row is observed and element-wise copies otherwise.
+  (2) **Pin.** `tests/fixtures/g1/pre_mask_loglik.csv` was captured from
+  the untouched tree (`scripts/capture_g1_pin.py`, Stan AND Python, all
+  seven G1 paths, 50 points) before any edit; after the edit both sides
+  reproduce it with difference EXACTLY 0.0 (asserted `==`). Its five
+  pre-S9 Stan columns equal `pre_zt_stan_loglik.csv` value for value.
+  (3) **G1 masked paths** (`loglik_mask`, `loglik_masktvzqr`; ~30% of
+  cells missing incl. a period with nothing observed and periods with one
+  row): max |Stan - Python| 9.1e-12 / 7.3e-12, gate 1e-8.
+  (4) **Oracles** (`tests/test_e7_missing.py`): the masked filter equals
+  log N(y_obs | mu, Sigma) of the stacked observed cells built directly
+  from the state-space form, worst relative difference 6.3e-15 (constant
+  and SV-style R_t, five prior points); nothing observed gives loglik 0
+  and filtered = predicted; a row missing everywhere equals the model with
+  that row deleted (1e-12). DK: the plus path's simulated observations
+  carry the real data's mask (Durbin & Koopman 2012 s. 4.10); the
+  zero-noise seam equals the masked RTS smooth; 3000 draws converge to the
+  masked RTS mean/variance within the S4 margins; recovered measurement
+  shocks are NaN exactly where missing (through an S8 E5 loading `M` the
+  NaN propagates down the triangular solve).
+  (5) **Authored pipeline.** `model.options.missing` lists observables
+  whose data may have EMPTY cells (registry hook
+  `FamilyEntry.missing_allowed`; `data.load_data` and the run-snapshot
+  reader accept empty cells only there, non-numeric entries still fail).
+  Such a series may not enter the model as data (a lag, a `mean()`, a
+  product's data factor, a `first_obs` initial mean, a `log_var_diff`
+  anchor) -- rejected with the use named; a contemporaneous E5 reference is
+  a joint measurement and allowed. The HD module and the fast tier's
+  `hd_identity` gate are omitted for such a model with the reason (a
+  missing cell has nothing to decompose). The rendered program mirrors the
+  Python KF at 50 prior draws on NaN data at 9.1e-13; a fitted run passes
+  the fit-time mirror check.
+  (6) **Recovery gate (pre-registered above): PASS** -- pooled 90%-CI
+  coverage 0.867 (band [0.80, 0.97]); per parameter s_m 0.90, s_q 0.85,
+  s_eta 0.85; bias |t| 1.31 / 0.16 / 0.75; 0 divergences; 2 min.
+  (7) **The run-hash consequence (the S6/S9 precedent).** The filter text
+  is inlined into every program, so every spec re-identifies once; the two
+  render pins were regenerated once (this entry is the record); lineage in
+  `examples/us_lw_sv/README.md` (`08e472b94cda` -> `bc12bd0ab543`,
+  `cd4a876dd00e` -> `db321d689eb4`, `5b6e46d54c88` -> `adadb91f9f83`,
+  `39e70ef8cf85` -> `d55ca04fe058`) and `examples/us_ucsv/README.md`
+  (`6f4d5d043436` -> `67379ab963e2`, `bd55f3a3f061` -> `f80934db9d32`),
+  computed without sampling by a method that reproduces the S9 column
+  exactly from the pre-E7 tree. Authored specs also gain `missing: []` in
+  their estimation YAML. E6 (time-varying F, next) changes the filter text
+  again: a second re-identification, taken knowingly.
+
+- **2026-12-10 — E7 (missing observations, issue #15): recovery design
+  PRE-REGISTERED before any run.** Model `e7_trend` (`tests/test_e7_authored.py`):
+  `m = tau + e_m`, `q = tau + e_q`, `tau = tau[-1] + eta`, half-normal
+  priors (1.0, 0.5, 0.5), both observables declared `missing`. Pattern per
+  dataset (`_pattern`): `q` observed only in every 4th period, `m` missing
+  with probability 0.1, period 8 fully missing. T = 160, `xi00 = 0`,
+  `P00 = 4`, 20 datasets, 2 chains x 500/500, seed base 20261214, the
+  recovery engine's default coverage band [0.80, 0.97], per-parameter
+  floor and bias limit. The fast suite carries a 2-dataset smoke of the
+  same design. Constants fixed here; not to be changed after the run.
+
 - **2026-09-05 — S9 numerics-reviewer pass over the WP1-WP3 change set
   (before the commit): NO must-fix; two should-fix, both dispositioned.**
   The reviewer hand-traced the eight `(Q, Z, R)` overload combinations

@@ -26,16 +26,20 @@ from g1_harness import (
     PARAM_SEED,
     PRE_QT_FIXTURE,
     PRE_QT_TOL,
+    PRE_MASK_FIXTURE,
     PRE_ZT_FIXTURE,
     SYNTHETIC_DATA,
     compare_loglik,
     generate_h_paths,
+    generate_mask,
     generate_parameter_points,
     generate_q_paths,
     generate_q_sv_inputs,
     generate_sv_inputs,
     generate_z_scales,
     python_kf_loglik,
+    python_kf_loglik_mask,
+    python_kf_loglik_masktvzqr,
     python_kf_loglik_sv,
     python_kf_loglik_svq,
     python_kf_loglik_tv,
@@ -323,3 +327,71 @@ def test_g1_python_kf_matches_stan_kf_loglik() -> None:
     assert max(diffs_tvzqr) < LOGLIK_TOL
     print(f"G1 max |Stan - Python|: const {max(diffs):.2e} tvR {max(diffs_tv):.2e} svR {max(diffs_sv):.2e} "
           f"tvQ {max(diffs_tvq):.2e} svQ {max(diffs_svq):.2e} tvZ {max(diffs_tvz):.2e} tvZQR {max(diffs_tvzqr):.2e}")
+
+
+# ---------------------------------------------------------------------------
+# E7 (missing observations, issue #15)
+# ---------------------------------------------------------------------------
+
+_PIN_PATHS = ("loglik", "loglik_tv", "loglik_sv", "loglik_tvq", "loglik_svq", "loglik_tvz", "loglik_tvzqr")
+
+
+def test_complete_data_loglik_reproduces_pre_mask_fixture_exactly() -> None:
+    """The E7 REGRESSION PIN: on complete data the row-selecting filter must
+    reproduce the log-likelihoods captured from the UNTOUCHED pre-E7 tree
+    (tests/fixtures/g1/pre_mask_loglik.csv, scripts/capture_g1_pin.py) on
+    ALL SEVEN G1 paths, Stan AND Python, with difference EXACTLY 0.0:
+    selecting every row is the identity, and the Python mirror keeps the
+    original arrays when every row is observed."""
+    import csv
+    from pathlib import Path
+
+    import g1_harness as G
+
+    points = generate_parameter_points(N_PARAM_POINTS, seed=PARAM_SEED)
+    stan = stan_kf_loglik_batch(points, SYNTHETIC_DATA)
+    T = SYNTHETIC_DATA.T - 4
+    h, sv, q = G.generate_h_paths(points, T), G.generate_sv_inputs(points, T), G.generate_q_paths(points, T)
+    qsv, zs = G.generate_q_sv_inputs(points, T), G.generate_z_scales(points, T)
+    rows = list(csv.DictReader((Path(__file__).parent / PRE_MASK_FIXTURE).open()))
+    assert len(rows) == N_PARAM_POINTS
+    for i, (p, row) in enumerate(zip(points, rows)):
+        assert int(row["point"]) == i
+        py = (
+            G.python_kf_loglik(p, SYNTHETIC_DATA),
+            G.python_kf_loglik_tv(p, h[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_sv(p, sv, i, SYNTHETIC_DATA),
+            G.python_kf_loglik_tvq(p, q[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_svq(p, qsv, i, SYNTHETIC_DATA),
+            G.python_kf_loglik_tvz(p, zs[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_tvzqr(p, zs[i], q[i], h[i], SYNTHETIC_DATA),
+        )
+        for k, key in enumerate(_PIN_PATHS):
+            assert float(stan[k][i]) == float(row[key]), (
+                f"E7 Stan pin failed at point {i}, path {key}: got {float(stan[k][i])!r}, pre-E7 {row[key]}")
+            assert float(py[k]) == float(row["py_" + key]), (
+                f"E7 Python pin failed at point {i}, path {key}: got {float(py[k])!r}, pre-E7 {row['py_' + key]}")
+
+
+def test_g1_masked_paths_python_matches_stan() -> None:
+    """G1 on a SPARSE observation pattern (E7): the constant path and the
+    full time-varying core, each on the synthetic data with ~30% of cells
+    missing (incl. a period with nothing observed and periods with only one
+    row), Stan vs Python at all 50 points to G1's 1e-8."""
+    points = generate_parameter_points(N_PARAM_POINTS, seed=PARAM_SEED)
+    T = SYNTHETIC_DATA.T - 4
+    miss = generate_mask(T)
+    h_paths, q_paths, z_scales = generate_h_paths(points, T), generate_q_paths(points, T), generate_z_scales(points, T)
+    out = stan_kf_loglik_batch(points, SYNTHETIC_DATA, h_paths=h_paths, q_paths=q_paths, z_scales=z_scales,
+                               miss=miss, with_mask=True)
+    stan_ll, stan_tvzqr, stan_mask, stan_masktvzqr = out[0], out[6], out[7], out[8]
+    assert np.all(np.isfinite(stan_mask)) and np.all(np.isfinite(stan_masktvzqr))
+    # the mask must bite (a wiring bug returning the complete-data value would pass trivially)
+    assert np.min(np.abs(stan_ll - stan_mask)) > 1.0
+    assert np.min(np.abs(stan_tvzqr - stan_masktvzqr)) > 1.0
+    d1 = [compare_loglik(p, SYNTHETIC_DATA, lambda _p, _d: python_kf_loglik_mask(_p, miss, _d),
+                         lambda _p, _d, i=i: float(stan_mask[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    d2 = [compare_loglik(p, SYNTHETIC_DATA,
+                         lambda _p, _d, i=i: python_kf_loglik_masktvzqr(_p, miss, z_scales[i], q_paths[i], h_paths[i], _d),
+                         lambda _p, _d, i=i: float(stan_masktvzqr[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    print(f"E7 G1 max |Stan - Python|: mask {max(d1):.2e} mask+tvZQR {max(d2):.2e}")
