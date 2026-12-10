@@ -57,8 +57,8 @@ PARAMS = {"v_ys": ("s_ys", "sqrt"), "v_g": ("s_g", "sqrt"), "v_z": ("s_x", "sqrt
 def _mcse(x: np.ndarray, prob: float | None) -> float:
     """MCSE of the mean (prob None) or of a quantile, x shaped (chain, draw)."""
     if prob is None:
-        return float(az.mcse(x, method="mean"))
-    return float(az.mcse(x, method="quantile", prob=prob))
+        return float(np.ravel(az.mcse(x, method="mean"))[0])
+    return float(np.ravel(az.mcse(x, method="quantile", prob=prob))[0])
 
 
 def compare_params(post, saved) -> pd.DataFrame:
