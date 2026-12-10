@@ -1,0 +1,50 @@
+{
+  "examples/handbook/ch1_ar2/spec.yaml": {
+    "estimation_yaml_sha256": "cf7100d7efee0b5721781d87a5e0c7ae4d1a9412999c76f1e7ac167934ae4944",
+    "stan_source_sha256": "30f0f0baf1e410e3835757d51bd4b1ad339c21ec7915147648eac1f9cb074673"
+  },
+  "examples/handbook/ch1_ar2_ar1err/spec.yaml": {
+    "estimation_yaml_sha256": "3712579b9989f1f7eab3b503a03c92557fcb960e183cae29912631fc2064ef3f",
+    "stan_source_sha256": "9e6515246b2f8707e380112a1c901720276d9e1ed42ad906b9a84bfd441a1519"
+  },
+  "examples/handbook/ch2_bivar_minnesota/spec.yaml": {
+    "estimation_yaml_sha256": "4d05113a5b562c75e5536d56b7e560ce25c3efd4e7646947ca7762690e5e6e49",
+    "stan_source_sha256": "2a8a63beee6d4169a699b7635dfb913b485b754f6924f0f5a29bead35f8f1dd9"
+  },
+  "examples/handbook/ch2_conditional/spec.yaml": {
+    "estimation_yaml_sha256": "b6a5843fa4c56054a76998ab1dc29ee112188235282675da973f08dcf68e10a1",
+    "stan_source_sha256": "60e2bf4ec4a866f8077634ea716e2020e824a19d5d53f252d26c4cbc29ab0bd8"
+  },
+  "examples/handbook/ch2_signs_11var/spec.yaml": {
+    "estimation_yaml_sha256": "bab018e19396f6c7119214636f38d3b5fe4f62f3732548143d6c7a4891c17f7e",
+    "stan_source_sha256": "8adcf68ea8e9f723dd916abe77d748a3748149f31646557545c9f7ba0d0b7302"
+  },
+  "examples/handbook/ch2_steady_state/spec.yaml": {
+    "estimation_yaml_sha256": "32bb9f13b4c0c46ff30591173db72f00d72432870f065685015c139ef022ae26",
+    "stan_source_sha256": "60eadda83bcfbef06e0c2293bf336c0472159b62b8d92a06e1f0b3b6155a0124"
+  },
+  "examples/handbook/ch2_var4_monthly_cholesky/spec.yaml": {
+    "estimation_yaml_sha256": "d88d137c36bf0c917db7b4d8a2c529c433ae6e7cdd2e727de7a20c8f49b80702",
+    "stan_source_sha256": "4db5bd0966cf5384f1ccaced9a241386cdeee2c7c242cae5ac06e275c8900bce"
+  },
+  "examples/handbook/ch3_dfm_uk_panel/spec.yaml": {
+    "estimation_yaml_sha256": "c7a51350f9ae36454abac7eac54a3fb186156b289654aace4ee8594891e9b593",
+    "stan_source_sha256": "f77e32e664b26950640d35e2f329d901f8554c2d2e2cbcfa88f53552b41d1dbb"
+  },
+  "examples/handbook/ch3_tvp_regression/spec.yaml": {
+    "estimation_yaml_sha256": "f33c59d57b00cc34e2693765fb30c47ee3a09edae230fc419f446b5ab39ccf85",
+    "stan_source_sha256": "c82a27ec103b05a41aa4739fffbb04ceacc640b33de6b72559d675e44ca61a96"
+  },
+  "examples/handbook/ch3_tvp_var/spec.yaml": {
+    "estimation_yaml_sha256": "9fe9c5cc3a689b63d62a3e7046a00755270cac26a7896c0e4aaeaf3adca34d68",
+    "stan_source_sha256": "80eda04a212d07ac936b62c0c94a042a4a0e9c4cdc741b975d0bd188e94d4006"
+  },
+  "examples/handbook/ch3_uc_trend_cycle/spec.yaml": {
+    "estimation_yaml_sha256": "1d34373692074e29c3758b4cf74d6427325b9864636664a400824da1b3fc13d0",
+    "stan_source_sha256": "c6bf1ab825b1a223bfd5333e32fb86ad2de0eff4699255e7e84cede4a4213d3b"
+  },
+  "examples/handbook/ch5_tvp_ar1_sv/spec.yaml": {
+    "estimation_yaml_sha256": "8e1217336cb70ee303521cdfd34a4f94eaf71f646ac3e8400eaae0490f215c64",
+    "stan_source_sha256": "8b9002c1774ffb5ecdf843749dd1d588039c01973e4c91d0e6680429c51f08b4"
+  }
+}
