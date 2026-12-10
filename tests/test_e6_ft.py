@@ -192,3 +192,36 @@ def test_impulse_response_refuses_an_F_path() -> None:
     F_path, Q, A, Z, R = _system(0)
     with pytest.raises(ValueError, match="no single impulse response"):
         impulse_response(F_path, A, Z, LW_STATE_META, LW_STATE_META.state_shocks[0], 1.0, 8)
+
+
+def test_constant_F_smoother_outputs_reproduce_pre_ft_fixture_exactly() -> None:
+    """The E6 SMOOTHER PIN (numerics review S1): the RTS smooth (mean and
+    covariance), a seeded DK draw and its recovered shocks at five G1
+    points, complete and masked, captured from the pre-E6 commit
+    (scripts/capture_smoother_pin.py -> tests/fixtures/g1/pre_ft_smoother.npz)
+    and reproduced with difference EXACTLY 0.0 (NaN where E7 makes a
+    measurement shock unidentified)."""
+    import importlib.util
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("capture_smoother_pin", root / "scripts" / "capture_smoother_pin.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    pinned = np.load(root / "tests" / "fixtures" / "g1" / "pre_ft_smoother.npz")
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = str(Path(tmp) / "now.npz")
+        mod.main(str(root), dest)
+        now = np.load(dest)
+        assert sorted(now.files) == sorted(pinned.files)
+        for k in pinned.files:
+            np.testing.assert_array_equal(now[k], pinned[k], err_msg=f"E6 smoother pin: {k}")
+
+
+def test_simulate_forward_refuses_an_F_path() -> None:
+    from macrotoolkit.engine import simulate_forward
+
+    F_path, Q, A, Z, R = _system(0)
+    with pytest.raises(ValueError, match="needs a constant transition F"):
+        simulate_forward(F_path, Q, A, Z, None, None, None, None, None, None, 4, np.random.default_rng(0))

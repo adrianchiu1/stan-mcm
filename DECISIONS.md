@@ -3,6 +3,31 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — E6 numerics review, disposition.** No must-fix; the F_t
+  indexing was traced at every site (filter F[t], RTS gain F[t + 1], plus
+  path, shock recovery, propagation) and all 2^3 Q/Z/R overload
+  combinations exist for both F types. Should-fix, taken:
+  (S1) the loglik pin did not cover the smoother -- added
+  `tests/fixtures/g1/pre_ft_smoother.npz` (RTS mean and covariance, a
+  seeded DK draw and its recovered shocks at five G1 points, complete and
+  masked; `scripts/capture_smoother_pin.py`, run on the pre-E6 commit
+  435edb6 in a separate worktree, imports confirmed from that tree): the
+  E6 tree reproduces all 80 arrays exactly.
+  (S2) `engine.simulate_forward` read `F.shape[0]` and would fail
+  cryptically on a path -- it now refuses an F path by name (a forecast
+  would need the future F_t, which nothing builds; tiling the last F would
+  be silently wrong).
+  (S3) **carried into #17/#18, not fixed here**: the RTS gain factors
+  P_{t+1|t}; an accumulator that resets and loads a slot with no own noise
+  (V3a's yearly tie in Q1: B_t = y*_t / 4) is collinear with that slot,
+  so P_{t+1|t} is singular with non-zero diagonals and the Cholesky (and
+  so `kalman_smoother` and DK) would fail, though the filter (which factors
+  only S_t) does not. Options for #17: (a) smooth on the structural
+  subsystem only, folding the pseudo-observations in another way; (b) a
+  rank-revealing RTS gain (pseudo-inverse on the range of P_{t+1|t}); (c)
+  the Durbin-Koopman backward state smoother (r_t, N_t), which never
+  inverts P_{t+1|t}. To be decided and pre-registered with #17.
+
 - **2026-12-10 — E6 landed: a time-varying transition F_t in the shared
   filter (issue #16; second of the HLW-SV-V3a capabilities).** Why now: the
   V3a pseudo-observations (#17 the z-anchor window mean, #18 the yearly

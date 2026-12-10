@@ -515,6 +515,11 @@ def simulate_forward(
     row; ``exog_resolved[name][t]`` is the rule-resolved lag-1 value used
     at step t (lw_sv's rate-gap diagnostic derives from it).
     """
+    if np.ndim(F) != 2:
+        raise ValueError(
+            "simulate_forward needs a constant transition F: a forecast through a time-varying F_t (E6) would need "
+            "the FUTURE F_t path, which nothing builds yet (tiling the last F would be silently wrong)."
+        )
     for name in meta.exog_names:
         if meta.exog_is_referenced(name) and name not in exog_rules:
             raise ValueError(
