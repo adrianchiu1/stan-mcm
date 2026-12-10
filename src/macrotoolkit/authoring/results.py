@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -214,6 +214,112 @@ def compute_state_draws(run: AuthoredRun, *, seed: int | None = None) -> StateDr
     observables = {name: run.yobs[:, i].copy() for i, name in enumerate(c.meta.obs_names)}
     return StateDraws(draw_indices=idx, dates=run.dates, observables=observables, states=states, vol=vol,
                       labels={name: state_label(c, name) for name in states})
+
+
+# ---------------------------------------------------------------------------
+# Filtered (one-sided) states without the pseudo-observations (issue #20)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FilteredStateDraws:
+    """Per posterior draw, the FILTERED (one-sided) state moments and one
+    draw from them, every state at its carried (head) slot: ``mean[name]``
+    and ``sd[name]`` are ``(n_draws, T)`` -- E[xi_t | y_1..t] and its sd at
+    that draw's own matrices -- and ``states[name]`` one draw per period
+    from the joint N(mean_t, P_t|t) over all head slots (independent across
+    periods, as HLW-SV-V3a's recipe draws them). The restrictions'
+    pseudo-observations are NOT conditioned on. ``start_at_smoothed`` names
+    the states whose every slot started at the draw's smoothed pre-sample
+    value with variance 0."""
+
+    draw_indices: np.ndarray
+    dates: pd.DatetimeIndex
+    states: dict[str, np.ndarray]
+    mean: dict[str, np.ndarray]
+    sd: dict[str, np.ndarray]
+    start_at_smoothed: tuple[str, ...]
+    labels: dict[str, str]
+
+
+#: Added to the filtered covariance block before its Cholesky factor (as
+#: HLW-SV-V3a's recipe does), so a period whose block is singular (a state
+#: known exactly) still draws.
+FILTERED_DRAW_JITTER = 1e-12
+
+
+def filtered_initial_state(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray, xi_draw: np.ndarray,
+                           start_at_smoothed: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """``(xi00, P00)`` with every slot of each state in ``start_at_smoothed``
+    set to the draw's smoothed PRE-SAMPLE value -- its first lag slot at the
+    first period, ``xi_draw[0, (name, -1)]`` -- and its rows and columns of
+    P00 zeroed (HLW-SV-V3a's filtered recipe for z)."""
+    labels = list(compiled.meta.state_labels)
+    xi0, P0 = np.array(xi00, dtype=np.float64), np.array(P00, dtype=np.float64)
+    for name in start_at_smoothed:
+        if name not in compiled.structure.state_names:
+            raise ValueError(f"start_at_smoothed: {name!r} is not a state of {compiled.name!r} ({list(compiled.structure.state_names)}).")
+        head = compiled.structure.head_offset[name]
+        lag = (name, -(head + 1))
+        if lag not in labels:
+            raise ValueError(
+                f"start_at_smoothed: state {name!r} carries no lag slot {lag[0]}[{lag[1]}], so its pre-sample "
+                f"value is not in the smoothed path."
+            )
+        value = float(xi_draw[0, labels.index(lag)])
+        slots = [i for i, (nm, _) in enumerate(labels) if nm == name]
+        xi0[slots] = value
+        P0[slots, :] = 0.0
+        P0[:, slots] = 0.0
+    return xi0, P0
+
+
+def draw_from_filtered(xi_filt: np.ndarray, P_filt: np.ndarray, slots: Sequence[int], rng: np.random.Generator) -> np.ndarray:
+    """One draw per period of the ``slots`` block from N(xi_t|t, P_t|t)
+    (symmetrized, plus :data:`FILTERED_DRAW_JITTER`); ``(T, len(slots))``."""
+    ix = np.asarray(slots, dtype=np.int64)
+    T, k = xi_filt.shape[0], ix.size
+    out = np.empty((T, k))
+    for t in range(T):
+        C = P_filt[t][np.ix_(ix, ix)]
+        C = 0.5 * (C + C.T) + FILTERED_DRAW_JITTER * np.eye(k)
+        out[t] = xi_filt[t, ix] + np.linalg.cholesky(C) @ rng.standard_normal(k)
+    return out
+
+
+def compute_filtered_state_draws(run: AuthoredRun, *, start_at_smoothed: Sequence[str] = (),
+                                 seed: int | None = None) -> FilteredStateDraws:
+    """Issue #20: the filtered states per kept posterior draw, conditioned on
+    the real observations only (a restriction's pseudo-observation is a
+    prior device, not data, so it is dropped), at the draw's own matrices
+    and volatility paths. The smoothed draw that supplies the
+    ``start_at_smoothed`` values is the one :func:`compute_state_draws`
+    returns for the same ``seed`` (it is conditioned on the restrictions);
+    the filtered draws use an independent stream."""
+    from macrotoolkit.smoother import kalman_filter
+
+    c = run.compiled
+    _, idx, rng, it = _draw_loop(run, seed)
+    fil_rng = np.random.default_rng([int(seed if seed is not None else run.spec.sampler.seed), 20])
+    names = state_series_names(c)
+    slots = [_head_slot(c, name) for name in names]
+    n, T = len(idx), run.T
+    states = {name: np.empty((n, T)) for name in names}
+    mean = {name: np.empty((n, T)) for name in names}
+    sd = {name: np.empty((n, T)) for name in names}
+    for j, (_, dm, sim) in enumerate(it):
+        xi0, P0 = filtered_initial_state(c, run.xi00, run.P00, sim.xi_draw, start_at_smoothed)
+        Z = dm.Z if dm.loadings is None else dm.loadings.path(run.x)
+        kf = kalman_filter(run.yobs, run.x, dm.F, dm.Q, dm.A, Z, dm.R, xi0, P0)
+        drawn = draw_from_filtered(kf["xi_filt"], kf["P_filt"], slots, fil_rng)
+        var = np.diagonal(kf["P_filt"], axis1=1, axis2=2)
+        for k, (name, slot) in enumerate(zip(names, slots)):
+            states[name][j] = drawn[:, k]
+            mean[name][j] = kf["xi_filt"][:, slot]
+            sd[name][j] = np.sqrt(np.maximum(var[:, slot], 0.0))
+    return FilteredStateDraws(draw_indices=idx, dates=run.dates, states=states, mean=mean, sd=sd,
+                              start_at_smoothed=tuple(start_at_smoothed),
+                              labels={name: state_label(c, name) for name in names})
 
 
 # ---------------------------------------------------------------------------

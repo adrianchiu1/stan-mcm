@@ -663,6 +663,32 @@ def _dk_backward_smooth(yobs, x, F, A, Z, R, xi_pred, P_pred):  # pragma: no cov
     return xi_sm, P_sm
 
 
+def kalman_filter(
+    yobs: np.ndarray,
+    x: np.ndarray,
+    F: np.ndarray,
+    Q: np.ndarray,
+    A: np.ndarray,
+    Z: np.ndarray,
+    R: np.ndarray,
+    xi00: np.ndarray,
+    P00: np.ndarray,
+) -> dict:
+    """The filter alone (issue #20): ``{'loglik', 'xi_pred', 'P_pred',
+    'xi_filt', 'P_filt'}`` -- the one-sided moments
+    :func:`kalman_smoother` returns, without a backward pass. Inputs as in
+    :func:`kalman_loglik` (constant or path ``F``/``Q``/``Z``/``R``; NaN
+    cells skipped)."""
+    yobs = np.ascontiguousarray(yobs, dtype=np.float64)
+    T = yobs.shape[0]
+    ll, xi_pred, P_pred, xi_filt, P_filt = _kf_core(
+        yobs, np.ascontiguousarray(x, dtype=np.float64), _as_F_path(F, T), _as_Q_path(Q, T),
+        np.ascontiguousarray(A, dtype=np.float64), _as_Z_path(Z, T), _as_R_path(R, T),
+        np.ascontiguousarray(xi00, dtype=np.float64), np.ascontiguousarray(P00, dtype=np.float64), True,
+    )
+    return {"loglik": float(ll), "xi_pred": xi_pred, "P_pred": P_pred, "xi_filt": xi_filt, "P_filt": P_filt}
+
+
 def kalman_smoother(
     yobs: np.ndarray,
     x: np.ndarray,
