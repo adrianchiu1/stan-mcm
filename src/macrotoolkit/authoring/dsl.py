@@ -177,6 +177,7 @@ class Model:
         missing: list[str] | None = None,
         restrictions: Mapping[str, dict] | None = None,
         auxiliary: list[str] | None = None,
+        presample_missing: list[str] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -190,6 +191,7 @@ class Model:
             "missing": list(missing or []),
             "restrictions": {k: dict(v) for k, v in (restrictions or {}).items()},
             "auxiliary": list(auxiliary or []),
+            "presample_missing": list(presample_missing or []),
         }
         self.options = AuthoredOptions.model_validate(raw)
 

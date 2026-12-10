@@ -34,6 +34,12 @@ equation. Missing observations (E7, issue #15): an observable listed in
 rows period by period. Such a series may not enter the model as DATA (a
 lag, a ``mean()``, the data factor of a product, a ``first_obs`` initial
 mean or a ``log_var_diff`` anchor) -- the rejection names the use.
+Pre-sample gaps (issue #24): ``presample_missing`` names observables or
+exogenous series whose cells may be EMPTY in the pre-sample rows (the
+``lag_depth`` rows before the first estimation row) only; the loader lets
+them through as NaN and the compile step (``CompiledModel.series_arrays``)
+rejects an empty estimation-row cell, and an empty pre-sample cell that a
+lag, ``mean()``, ``presample`` or ``mean_diff`` reference reads.
 Restrictions (issue #17): ``restrictions`` declares linear restrictions
 on the states carried as pseudo-observations -- ``window_mean``: the mean
 over a date window of a linear combination of state slots, observed as
@@ -520,6 +526,10 @@ class AuthoredOptions(BaseModel):
     #: Issue #18: data series used only by restrictions' targets (not in
     #: the model's equations); they may have empty cells.
     auxiliary: list[str] = Field(default_factory=list)
+    #: Issue #24: observables/exogenous series whose cells may be EMPTY in the
+    #: pre-sample rows (the rows before the first estimation row) only; the
+    #: compile step rejects an empty cell the model actually reads.
+    presample_missing: list[str] = Field(default_factory=list)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
 
@@ -530,7 +540,7 @@ class AuthoredOptions(BaseModel):
         (pinned by tests/test_authored_hashes_pinned.py)."""
         out = handler(self)
         if isinstance(out, dict):
-            for key in ("restrictions", "auxiliary"):
+            for key in ("restrictions", "auxiliary", "presample_missing"):
                 if not out.get(key):
                     out.pop(key, None)
         return out
@@ -660,6 +670,15 @@ class AuthoredOptions(BaseModel):
                     f"model.options.missing: observable {name!r} may have missing cells, so it cannot enter the model as "
                     f"data; it is used as {uses}. A missing cell is skipped by the filter's row selection (E7), but a "
                     f"regressor, an initial-state anchor or an SV anchor would need its value."
+                )
+        # Issue #24: pre-sample gaps are declared on mapped model series only.
+        if len(set(self.presample_missing)) != len(self.presample_missing):
+            raise ValueError(f"model.options.presample_missing has duplicate entries: {self.presample_missing!r}.")
+        for name in self.presample_missing:
+            if name not in self.observables and name not in self.exogenous:
+                raise ValueError(
+                    f"model.options.presample_missing: {name!r} is neither an observable {list(self.observables)} "
+                    f"nor an exogenous series {list(self.exogenous)}."
                 )
         # Issue #18: auxiliary series are data-only and must be used.
         clash = set(self.auxiliary) & (set(self.observables) | set(self.exogenous))
@@ -853,5 +872,7 @@ def missing_allowed(options: AuthoredOptions) -> tuple[str, ...]:
     """The ``data.mapping`` keys whose data may have empty cells (E7): the
     model's declared ``missing`` observables (the registry's
     ``missing_allowed``), and the auxiliary series (issue #18: an external
-    estimate is present only in the periods it covers)."""
-    return tuple(options.missing) + tuple(options.auxiliary)
+    estimate is present only in the periods it covers), and the
+    ``presample_missing`` series (issue #24: empty cells in pre-sample rows
+    only; ``CompiledModel.series_arrays`` enforces that)."""
+    return tuple(options.missing) + tuple(options.auxiliary) + tuple(options.presample_missing)

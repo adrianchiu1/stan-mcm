@@ -387,13 +387,80 @@ class CompiledModel:
         return self.build_F(params), self.build_Q(params, h, T), self.build_A(params), Z, self.build_R(params, h, T)
 
     # --- data side ----------------------------------------------------
+    def presample_reads(self) -> dict[str, dict[int, str]]:
+        """Issue #24: the pre-sample rows the model reads, ``{series: {k:
+        reference}}`` where ``k`` >= 1 is the row ``k`` before the first
+        estimation row (data row ``L - k``) and ``reference`` names what
+        reads it. Exactly the references the data side evaluates:
+        feedback-map lags (``x[-j]`` reaches rows ``L-j .. L-1``, the single
+        lag ``j`` of a ``mean()`` likewise per listed lag), ``presample(s, k)``
+        initial means (row ``L-k``) and ``mean_diff`` initial means (the
+        first difference at the first estimation row reads row ``L-1``).
+        ``first_obs``, the SV anchors and the restriction targets read
+        estimation rows only."""
+        # A lag-j regressor over estimation rows t = 0..T-1 reads data rows L+t-j, so it reaches the
+        # pre-sample rows L-j .. L-1: EVERY k in 1..j, not only k = j.
+        reads: dict[str, dict[int, str]] = {}
+        for term in self.meta.feedback_map:
+            if isinstance(term, (ObsLag, ExogLag)):
+                for k in range(1, term.lag + 1):
+                    reads.setdefault(term.name, {}).setdefault(k, f"{term.name}[-{term.lag}]")
+            elif isinstance(term, ObsLagMean):
+                for j in term.lags:
+                    for k in range(1, j + 1):
+                        reads.setdefault(term.name, {}).setdefault(k, f"mean(... {term.name}[-{j}] ...)")
+        for state, init in self.options.initial_state.items():
+            means = [init.mean] if init.slots is None else [slot.mean for slot in init.slots]
+            for mean in means:
+                if isinstance(mean, PresampleObs):
+                    reads.setdefault(mean.presample, {}).setdefault(mean.lag, f"initial_state[{state!r}] presample({mean.presample}, {mean.lag})")
+                elif isinstance(mean, MeanDiffAnchor):
+                    reads.setdefault(mean.mean_diff, {}).setdefault(1, f"initial_state[{state!r}] mean_diff({mean.mean_diff}, {mean.first})")
+        return reads
+
     def series_arrays(self, df) -> dict[str, np.ndarray]:
+        """The model's observables and exogenous series as float arrays.
+        Issue #24: for a series declared under ``presample_missing`` the
+        empty cells must lie in the pre-sample rows (the first
+        ``lag_depth``) and none of them may be read by the model
+        (:meth:`presample_reads`); a violation raises naming the column,
+        the row and date, and the reference."""
         out = {}
         for name in tuple(self.meta.obs_names) + tuple(self.meta.exog_names):
             if name not in df.columns:
                 raise ValueError(f"The model-ready data has no column {name!r}; columns: {list(df.columns)}.")
             out[name] = np.asarray(df[name].to_numpy(), dtype=np.float64)
+        self._check_presample_gaps(df, out)
         return out
+
+    def _check_presample_gaps(self, df, series: Mapping[str, np.ndarray]) -> None:
+        L = self.lag_depth
+        reads = self.presample_reads()
+        dates = df["date"].to_numpy() if "date" in df.columns else None
+
+        def where(i: int) -> str:
+            return f"data row {i}" + (f" ({str(dates[i])[:10]})" if dates is not None else "")
+
+        for name in self.options.presample_missing:
+            if name not in series:
+                continue  # unreferenced series are not in the arrays; nothing reads them
+            nan = np.isnan(series[name])
+            if name not in self.options.missing:
+                bad = np.flatnonzero(nan[L:]) + L
+                if bad.size:
+                    raise ValueError(
+                        f"authored model {self.name!r}: {name!r} (declared under presample_missing) is empty in an "
+                        f"ESTIMATION row ({where(int(bad[0]))}; {bad.size} such cell(s)). presample_missing allows empty "
+                        f"cells only in the first {L} (pre-sample) rows; fill the data, or declare an observable under "
+                        f"`missing` if the gaps are real."
+                    )
+            for k, ref in sorted(reads.get(name, {}).items()):
+                if k <= L and nan[L - k]:
+                    raise ValueError(
+                        f"authored model {self.name!r}: {name!r} is empty at {where(L - k)} (pre-sample lag {k}), but "
+                        f"the model reads it there via {ref}. Fill that cell; presample_missing covers only pre-sample "
+                        f"cells that no lag, presample() or mean_diff() reference reads."
+                    )
 
     def regressors(self, series: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         """``(yobs, x)``: rows ``L..`` of the observables (``L`` = the
