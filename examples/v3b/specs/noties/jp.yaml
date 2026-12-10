@@ -176,6 +176,8 @@ model:
         end: 2005Q4
         value: 0.0
         sd: 0.001
+    presample_missing:
+    - y
 data:
   file: ../../../v3a/data/jp_v3a.csv
   date_column: date

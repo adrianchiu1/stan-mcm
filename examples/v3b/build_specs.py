@@ -54,12 +54,17 @@ MARKETS = tuple(MARKET_RULES)
 IG_SZ = {"sz_ig01": (0.8917110408463708, 0.00034568317864547266),
          "sz_ig03": (1.9177696288907187, 0.004885461806731503),
          "sz_ig05": (3.645396308919697, 0.02057395645730797)}
+#: series with empty pre-sample cells the model never reads (issue #24): y_{-3}, y_{-4} in CA, EA and JP,
+#: r_{-3}, r_{-4} in AU (rstar's frames start there). The compile checks that no reference reads them.
+PRESAMPLE_GAPS = {"CA": ["y"], "EA": ["y"], "JP": ["y"], "AU": ["r"]}
 VARIANTS = ("v3b", "zconst", "sz_hn", "sz_ig01", "sz_ig03", "sz_ig05", "noties", "noanchor", "pc_wide", "pc_narrow")
 
 
 def variant_parts(variant: str, market: str) -> dict:
     parts = copy.deepcopy(v3a_parts(pc_constant=False, market=market))
     prm, shk, rst = parts["parameters"], parts["shocks"], parts["restrictions"]
+    if market in PRESAMPLE_GAPS:
+        parts["presample_missing"] = list(PRESAMPLE_GAPS[market])
     if variant == "v3b":
         pass
     elif variant == "zconst":

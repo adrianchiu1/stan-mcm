@@ -208,6 +208,8 @@ model:
         sd: 1.0
     auxiliary:
     - gap_off
+    presample_missing:
+    - y
 data:
   file: ../../../v3a/data/ca_v3a.csv
   date_column: date
