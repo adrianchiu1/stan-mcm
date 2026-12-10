@@ -3,6 +3,30 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #17 landed: window-mean restrictions as pseudo-
+  observations (issue #17; third HLW-SV-V3a capability).** Authored
+  `restrictions` (`window_mean`) carried by accumulator states (shared
+  `stan/functions/accumulators.stan`, mirror `macrotoolkit.accumulators`),
+  using E6's F_t and E7's missing cells; state draws through the new
+  Durbin-Koopman backward smoother (`kalman_smoother(method="dk")`; RTS
+  stays the pinned default). Measurements: joint-Gaussian oracle --
+  loglik relative <= 2.2e-13, smoothed mean <= 3e-10 sd, variance <= 6e-12
+  (one and two restrictions, masked data with an F_t path); backward
+  smoother vs RTS 1.05e-12 sd; P_{t|t-1} singular at the reset (tested);
+  DK zero-noise exact and MC convergence within the S4 margins; G1 for the
+  accumulator functions 1.46e-11 (constant system, and the full masked
+  F_t/Q_t/Z_t/R_t core); authored program mirror 1.14e-13 at 50 prior
+  draws; a fit whose drift draws hold the window mean (sd 0.01) within
+  0.06; the HD identity. **Recovery (pre-registered below): PASS** --
+  pooled coverage 0.867 (s_y 0.90, s_eta 0.95, s_zeta 0.75), 0
+  divergences, bias |t| max 0.99 (s_zeta), 285 s. **Identity**: no
+  existing program changes -- the authored examples' render and
+  estimation hashes are pinned unchanged
+  (`tests/fixtures/render/pre_restrictions_authored_hashes.json`, captured
+  before the edit in its own commit; an empty `restrictions` is not
+  serialized), and the lw_sv/ucsv pins are untouched (the shared filter
+  file did not change).
+
 - **2026-12-10 — #17 numerics review, disposition.** The backward
   smoother matches Durbin-Koopman 2012 sec. 4.4.4/4.5.3 with the sec. 4.10
   row selection (the reviewer's own joint-Gaussian oracle: 1.3e-13); the
