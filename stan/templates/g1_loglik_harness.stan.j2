@@ -61,12 +61,19 @@
 // - `loglik_tvfzqr` / `loglik_masktvfzqr`: F_t with the S9 Z_t, S6 Q_t and
 //   S3 R_t paths -- the full core signature -- on the complete and on the
 //   masked data.
+//
+// Issue #17 additions (restrictions as accumulator pseudo-observations):
+// - `loglik_acc`: two accumulators (a window mean of z and one of y*,
+//   overlapping, data acc_*) around the constant LW system through the
+//   shared accumulator_F/Q/Z/R; `loglik_accfull`: the same around the full
+//   time-varying core (F_t, Q_t, Z_t, R_t) on the masked data.
 
 functions {
 {% include "functions/ssm_matrices_lw.stan" %}
 {% include "functions/kalman_loglik_tv.stan" %}
 {% include "functions/sv_rw_noncentered.stan" %}
 {% include "functions/sv_scalar_variance_path.stan" %}
+{% include "functions/accumulators.stan" %}
 }
 
 data {
@@ -91,6 +98,11 @@ data {
   matrix[n_points, T] zscale;       // per-point Z_t scale factors (Z_t path)
   array[T, 2] int<lower=0, upper=1> miss;  // E7: 1 = the cell is missing
   matrix[n_points, T] fscale;       // E6: per-point F_t scale factors (F_t path)
+  matrix[T, 2] ypseudo;             // #17: pseudo-observations (NaN = not observed)
+  matrix[2, 7] acc_load;
+  matrix[T, 2] acc_u;
+  matrix[T, 2] acc_c;
+  vector[2] acc_sd;
 }
 
 transformed data {
@@ -100,6 +112,11 @@ transformed data {
       if (miss[t, j] == 1) yobs_m[t, j] = not_a_number();
     }
   }
+  matrix[T, 4] yobs_acc = append_col(yobs, ypseudo);      // #17
+  matrix[T, 4] yobs_macc = append_col(yobs_m, ypseudo);
+  vector[9] xi00_acc = append_row(xi00, rep_vector(0, 2));
+  matrix[9, 9] P00_acc = rep_matrix(0, 9, 9);
+  P00_acc[1:7, 1:7] = P00;
 }
 
 generated quantities {
@@ -115,6 +132,8 @@ generated quantities {
   vector[n_points] loglik_tvf;
   vector[n_points] loglik_tvfzqr;
   vector[n_points] loglik_masktvfzqr;
+  vector[n_points] loglik_acc;
+  vector[n_points] loglik_accfull;
   for (i in 1:n_points) {
     matrix[7, 7] Q = lw_Q(params[i, 6], params[i, 7], params[i, 8]);
     matrix[6, 2] A = lw_A(params[i, 1], params[i, 2], params[i, 3],
@@ -185,5 +204,15 @@ generated quantities {
                                   xi00, P00);
     loglik_tvfzqr[i] = kalman_loglik(yobs, x, Ft, Qt, A, Zt, Rt, xi00, P00);
     loglik_masktvfzqr[i] = kalman_loglik(yobs_m, x, Ft, Qt, A, Zt, Rt, xi00, P00);
+    // #17: two accumulators around the constant system, then around the
+    // full time-varying core on the masked data.
+    matrix[6, 4] A_acc = append_col(A, rep_matrix(0, 6, 2));
+    loglik_acc[i] = kalman_loglik(yobs_acc, x, accumulator_F(lw_F(), acc_load, acc_u, acc_c),
+                                  accumulator_Q(Q, acc_load, acc_u), A_acc, accumulator_Z(Z, 2),
+                                  accumulator_R(lw_R(params[i, 9], params[i, 10]), acc_sd),
+                                  xi00_acc, P00_acc);
+    loglik_accfull[i] = kalman_loglik(yobs_macc, x, accumulator_F(Ft, acc_load, acc_u, acc_c),
+                                      accumulator_Q(Qt, acc_load, acc_u), A_acc, accumulator_Z(Zt, 2),
+                                      accumulator_R(Rt, acc_sd), xi00_acc, P00_acc);
   }
 }

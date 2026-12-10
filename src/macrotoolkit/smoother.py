@@ -590,6 +590,79 @@ def _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F):  # pragma: no cover -- num
     return xi_sm, P_sm
 
 
+@njit(cache=True)
+def _dk_backward_smooth(yobs, x, F, A, Z, R, xi_pred, P_pred):  # pragma: no cover -- numba
+    """Fixed-interval state smoother by the Durbin-Koopman backward
+    recursion (Durbin & Koopman 2012, sec. 4.4.4 and 4.5.3, with the
+    missing-row selection of sec. 4.10), from the filter's predictions:
+
+        r_{t-1} = Z_t' S_t^-1 v_t + (I - K_t Z_t)' F_{t+1}' r_t,
+        N_{t-1} = Z_t' S_t^-1 Z_t + (I - K_t Z_t)' F_{t+1}' N_t F_{t+1} (I - K_t Z_t),
+        xi_t|T  = xi_t|t-1 + P_t|t-1 r_{t-1},   P_t|T = P_t|t-1 - P_t|t-1 N_{t-1} P_t|t-1,
+
+    with ``K_t = P_t|t-1 Z_t' S_t^-1`` (the update gain), ``r_T = 0``,
+    ``N_T = 0`` and, where nothing is observed, ``r_{t-1} = F_{t+1}' r_t``.
+    Only the innovation covariance ``S_t`` is factored -- never
+    ``P_{t+1|t}`` -- so it is exact when the predicted state covariance is
+    singular, as it is for an accumulator that resets onto a state slot
+    with no own noise (issue #17; the E6 review's S3). The RTS smoother
+    (``_rts_smooth``) stays the default everywhere else, its arithmetic
+    pinned."""
+    T, m = yobs.shape
+    n = xi_pred.shape[1]
+    xi_sm = np.zeros((T, n))
+    P_sm = np.zeros((T, n, n))
+    r = np.zeros(n)
+    N = np.zeros((n, n))
+    obs_idx = np.empty(m, np.int64)
+    eye = np.eye(n)
+    for t in range(T - 1, -1, -1):
+        if t < T - 1:
+            Ft1 = F[t + 1]
+            s = Ft1.T @ r
+            NN = Ft1.T @ N @ Ft1
+        else:
+            s = np.zeros(n)
+            NN = np.zeros((n, n))
+        a = xi_pred[t]
+        P = P_pred[t]
+        m_t = 0
+        for j in range(m):
+            if not np.isnan(yobs[t, j]):
+                obs_idx[m_t] = j
+                m_t += 1
+        if m_t == 0:
+            r = s
+            N = NN
+        else:
+            ax = A.T @ x[t]
+            Zo = np.empty((m_t, n))
+            So = np.empty((m_t, m_t))
+            v = np.empty(m_t)
+            for i in range(m_t):
+                oi = obs_idx[i]
+                v[i] = yobs[t, oi] - ax[oi]
+                for b in range(n):
+                    Zo[i, b] = Z[t, oi, b]
+                for b in range(m_t):
+                    So[i, b] = R[t, oi, obs_idx[b]]
+            v = v - Zo @ a
+            S = Zo @ P @ Zo.T + So
+            S = 0.5 * (S + S.T)
+            L = np.linalg.cholesky(S)
+            Sinv_v = np.linalg.solve(L.T, np.linalg.solve(L, v))
+            Sinv_Z = np.linalg.solve(L.T, np.linalg.solve(L, Zo))
+            K = P @ Sinv_Z.T                      # (n, m_t) = P Z' S^-1
+            IKZ = eye - K @ Zo
+            r = Zo.T @ Sinv_v + IKZ.T @ s
+            N = Zo.T @ Sinv_Z + IKZ.T @ NN @ IKZ
+        N = 0.5 * (N + N.T)
+        xi_sm[t] = a + P @ r
+        Ps = P - P @ N @ P
+        P_sm[t] = 0.5 * (Ps + Ps.T)
+    return xi_sm, P_sm
+
+
 def kalman_smoother(
     yobs: np.ndarray,
     x: np.ndarray,
@@ -600,6 +673,8 @@ def kalman_smoother(
     R: np.ndarray,
     xi00: np.ndarray,
     P00: np.ndarray,
+    *,
+    method: str = "rts",
 ) -> dict:
     """Run the filter + RTS smoother. Returns a dict with 'loglik',
     'xi_filt' (T,n), 'P_filt', 'xi_pred', 'P_pred', 'xi_smooth' (T,n),
@@ -608,7 +683,12 @@ def kalman_smoother(
     a (T, m, m) path, ``Q`` (n, n) constant or a (T, n, n) path, and ``Z``
     (m, n) constant or a (T, m, n) path, and ``F`` (n, n) constant or a
     (T, n, n) path (E6; the RTS gain at t uses ``F[t + 1]``), as in
-    :func:`kalman_loglik`."""
+    :func:`kalman_loglik`.
+
+    ``method``: ``"rts"`` (the default; pinned) or ``"dk"`` -- the
+    Durbin-Koopman backward recursion (:func:`_dk_backward_smooth`), which
+    never factors the predicted state covariance and so is exact where it
+    is singular (accumulator states, issue #17)."""
     yobs = np.ascontiguousarray(yobs, dtype=np.float64)
     T = yobs.shape[0]
     x_c = np.ascontiguousarray(x, dtype=np.float64)
@@ -624,7 +704,12 @@ def kalman_smoother(
     ll, xi_pred, P_pred, xi_filt, P_filt = _kf_core(
         yobs, x_c, F_c, Q_path, A_c, Z_c, R_path, *tail, True
     )
-    xi_sm, P_sm = _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F_c)
+    if method == "rts":
+        xi_sm, P_sm = _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F_c)
+    elif method == "dk":
+        xi_sm, P_sm = _dk_backward_smooth(yobs, x_c, F_c, A_c, Z_c, R_path, xi_pred, P_pred)
+    else:
+        raise ValueError(f"kalman_smoother: method must be 'rts' or 'dk'; got {method!r}.")
     return {
         "loglik": float(ll),
         "xi_pred": xi_pred,
@@ -936,6 +1021,7 @@ def simulate_smoother_draw(
     zero_noise: bool = False,
     meta=None,
     M: np.ndarray | None = None,
+    accumulators=None,
 ) -> SimSmootherDraw:
     """One Durbin & Koopman (2002) simulation-smoother draw
     (plans/S4-plan.md's resolved open question 1, the literal two-pass DK
@@ -985,6 +1071,12 @@ def simulate_smoother_draw(
     zero-plus-noise identity check, the "G1-style mirror" spec §2.4 calls
     for since there is no Stan-side smoother to mirror against).
 
+    ``accumulators`` (issue #17): an :class:`~macrotoolkit.accumulators.
+    Accumulators` -- restrictions carried as pseudo-observations; the draw
+    is of the augmented state given the data and the pseudo-observations
+    (smoothed by the backward recursion, ``kalman_smoother(method="dk")``),
+    and the STRUCTURAL slots are returned; ``meta`` is then required.
+
     ``meta`` (S6): the family's :class:`StateSpaceMeta`; when given, the
     structural shocks are recovered generically from its declared loadings
     (:func:`recover_shocks`) and returned in ``state_shocks``/
@@ -1017,23 +1109,43 @@ def simulate_smoother_draw(
     P00 = np.ascontiguousarray(P00, dtype=np.float64)
     R_path = _as_R_path(R, yobs.shape[0])
 
-    if xi_smooth is None:
-        xi_smooth = kalman_smoother(yobs, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
-    xi_smooth = np.ascontiguousarray(xi_smooth, dtype=np.float64)
+    if accumulators is not None:
+        # Issue #17: draw the AUGMENTED state (structural + accumulators)
+        # conditional on the real data AND the pseudo-observations, by the
+        # same DK identity, smoothing with the backward recursion (the
+        # accumulators make P_{t+1|t} singular); keep the structural slots.
+        # ``xi_smooth``, if passed, is the augmented smooth.
+        if meta is None:
+            raise ValueError("simulate_smoother_draw: accumulators need `meta` (the generic shock recovery).")
+        from macrotoolkit.accumulators import augment_system
 
-    xi_plus, y_plus = _simulate_plus_path(
-        F, Q, A, Z, R_path, x, xi00, P00, rng, zero_noise=zero_noise
-    )
-    # E7: the plus data carry the REAL data's missing pattern, so both
-    # smooths apply the same (masked) linear smoothing operator and the DK
-    # identity holds with missing rows (Durbin & Koopman 2012, s. 4.10).
-    # Complete data: no NaN, y_plus untouched (the pre-E7 path exactly).
-    missing = np.isnan(yobs)
-    if missing.any():
-        y_plus = np.where(missing, np.nan, y_plus)
-    xi_plus_smooth = kalman_smoother(y_plus, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
+        n = xi00.shape[0]
+        ya, _, Fa, Qa, Aa, Za, Ra, xa, Pa = augment_system(yobs, x, F, Q, A, Z, R_path, xi00, P00, accumulators)
+        if xi_smooth is None:
+            xi_smooth = kalman_smoother(ya, x, Fa, Qa, Aa, Za, Ra, xa, Pa, method="dk")["xi_smooth"]
+        xi_smooth = np.ascontiguousarray(xi_smooth, dtype=np.float64)
+        xi_plus, y_plus = _simulate_plus_path(Fa, Qa, Aa, Za, Ra, x, xa, Pa, rng, zero_noise=zero_noise)
+        y_plus = np.where(np.isnan(ya), np.nan, y_plus)
+        xi_plus_smooth = kalman_smoother(y_plus, x, Fa, Qa, Aa, Za, Ra, xa, Pa, method="dk")["xi_smooth"]
+        xi_draw = np.ascontiguousarray((xi_smooth - xi_plus_smooth + xi_plus)[:, :n])
+    else:
+        if xi_smooth is None:
+            xi_smooth = kalman_smoother(yobs, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
+        xi_smooth = np.ascontiguousarray(xi_smooth, dtype=np.float64)
 
-    xi_draw = xi_smooth - xi_plus_smooth + xi_plus
+        xi_plus, y_plus = _simulate_plus_path(
+            F, Q, A, Z, R_path, x, xi00, P00, rng, zero_noise=zero_noise
+        )
+        # E7: the plus data carry the REAL data's missing pattern, so both
+        # smooths apply the same (masked) linear smoothing operator and the DK
+        # identity holds with missing rows (Durbin & Koopman 2012, s. 4.10).
+        # Complete data: no NaN, y_plus untouched (the pre-E7 path exactly).
+        missing = np.isnan(yobs)
+        if missing.any():
+            y_plus = np.where(missing, np.nan, y_plus)
+        xi_plus_smooth = kalman_smoother(y_plus, x, F, Q, A, Z, R_path, xi00, P00)["xi_smooth"]
+
+        xi_draw = xi_smooth - xi_plus_smooth + xi_plus
 
     if meta is not None:
         state_shocks, meas_shocks = recover_shocks(xi_draw, xi00, yobs, x, A, Z, F, meta, M)

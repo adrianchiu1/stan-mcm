@@ -46,6 +46,7 @@ from macrotoolkit.authoring.dsl import (  # noqa: F401
     normal,
     shock,
     sv,
+    window_mean,
 )
 from macrotoolkit.authoring.var import minnesota_priors, var, var_parts  # noqa: F401
 
@@ -66,4 +67,5 @@ __all__ = [
     "init",
     "forecast",
     "log_var_diff",
+    "window_mean",
 ]

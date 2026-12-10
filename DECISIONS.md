@@ -3,6 +3,19 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #17 recovery pre-registration (before any run).** Model:
+  `tests/test_restrictions_authored.py::drift_trend` -- y = tau + e_y,
+  tau = tau[-1] + d[-1] + eta, d = d[-1] + zeta, half-normal scales
+  (1.0, 0.5, 0.1), with the restriction `d_anchor`: the mean of d over
+  1995Q1..2009Q4 (60 quarters) observed with sd 0.01. Design: T = 160
+  quarters from 1990Q1; xi00 = 0.5 on d and its lag copy, 0 on tau;
+  P00 = diag(4 on tau, 0.25 elsewhere); the pseudo-observation of each
+  dataset simulated from that dataset's own drift path plus N(0, 0.01^2)
+  (`validation.simulate_pseudo_observations`, the generative model the
+  augmented likelihood defines); 20 datasets, 2 chains x 500/500, seed
+  base 20261224; the recovery engine's default band [0.80, 0.97] and floor.
+  Run once; the verdict is recorded as it comes.
+
 - **2026-12-10 — E6 numerics review, disposition.** No must-fix; the F_t
   indexing was traced at every site (filter F[t], RTS gain F[t + 1], plus
   path, shock recovery, propagation) and all 2^3 Q/Z/R overload

@@ -187,18 +187,23 @@ def smoother_draws(
     idx: np.ndarray,
     matrices_for_draw: MatricesForDraw,
     rng: np.random.Generator,
+    accumulators=None,
 ) -> Iterator[tuple[int, DrawMatrices, Any]]:
     """Yield ``(draw_index, DrawMatrices, SimSmootherDraw)`` for each
     selected draw: the DK simulation smoother at that draw's own matrices
     and the REAL data, structural shocks recovered generically
     (``simulate_smoother_draw(..., meta=meta)``). One ``rng`` advanced
-    sequentially across draws (the established convention)."""
+    sequentially across draws (the established convention). With
+    ``accumulators`` (issue #17) each draw is conditioned on the
+    restrictions' pseudo-observations too; the structural states are
+    returned."""
     from macrotoolkit.smoother import simulate_smoother_draw
 
     for i in idx:
         dm = matrices_for_draw(flat, int(i))
         Z = dm.Z if dm.loadings is None else dm.loadings.path(np.asarray(x, dtype=np.float64))
-        sim = simulate_smoother_draw(yobs, x, dm.F, dm.Q, dm.A, Z, dm.R, xi00, P00, rng, meta=meta, M=dm.M)
+        sim = simulate_smoother_draw(yobs, x, dm.F, dm.Q, dm.A, Z, dm.R, xi00, P00, rng, meta=meta, M=dm.M,
+                                     accumulators=accumulators)
         yield int(i), dm, sim
 
 

@@ -494,6 +494,47 @@ def python_kf_loglik_tvfzqr(params: dict, fs: np.ndarray, zs: np.ndarray, hq: np
                          R_path, xi00, P00)
 
 
+def generate_accumulators(t: int, y_level: float):
+    """Issue #17: two overlapping window-mean restrictions over the G1
+    data's t periods -- the mean of z (slot 5) over [10, 30) observed as
+    0.3 (sd 0.05), and of y* (slot 0) over [18, 26) observed as
+    ``y_level`` (sd 0.5) -- as an :class:`Accumulators`."""
+    from macrotoolkit.accumulators import Accumulators
+
+    Lw = np.zeros((2, 7))
+    Lw[0, 5] = 1.0
+    Lw[1, 0] = 1.0
+    u = np.zeros((t, 2))
+    c = np.ones((t, 2))
+    y = np.full((t, 2), np.nan)
+    for i, ((a, b), v) in enumerate((((10, 30), 0.3), ((18, 26), y_level))):
+        u[a:b, i] = 1.0 / (b - a)
+        c[a, i] = 0.0
+        y[b - 1, i] = v
+    return Accumulators(Lw=Lw, u=u, c=c, sd=np.array([0.05, 0.5]), ypseudo=y)
+
+
+def python_kf_loglik_acc(params: dict, data: SyntheticKFData, full: tuple | None = None) -> float:
+    """Python mirror of `loglik_acc` (constant system) or, with ``full =
+    (miss, fs, zs, hq, h)``, `loglik_accfull` (the full time-varying core,
+    masked), through macrotoolkit.accumulators.augment_system."""
+    from macrotoolkit.accumulators import augment_system
+    from macrotoolkit.smoother import build_lw_matrices, build_lw_regressors, default_initial_state, kalman_loglik
+
+    yobs, x = build_lw_regressors(data.y, data.pi, data.r)
+    F, Q, A, Z, R = build_lw_matrices(params, c=params.get("c", C_FIXED))
+    xi00, P00 = default_initial_state(float(data.y[4]))
+    acc = generate_accumulators(yobs.shape[0], float(data.y[4 + 24]))
+    if full is not None:
+        miss, fs, zs, hq, h = full
+        T = yobs.shape[0]
+        R = np.zeros((T, 2, 2))
+        R[:, 0, 0] = np.exp(h[:, 0])
+        R[:, 1, 1] = np.exp(h[:, 1])
+        yobs, F, Q, Z = apply_mask(yobs, miss), _lw_F_path(F, fs), _lw_Q_path_from_g_logvar(params, hq), _lw_Z_path(Z, zs)
+    return kalman_loglik(*augment_system(yobs, x, F, Q, A, Z, R, xi00, P00, acc))
+
+
 def generate_mask(t: int, seed: int = MASK_SEED) -> np.ndarray:
     """(t, 2) bool MISSING pattern for the masked G1 paths (E7): each cell
     missing with probability MASK_FRACTION, then three rows forced so every
@@ -634,6 +675,7 @@ def stan_kf_loglik_batch(
     with_mask: bool = False,
     f_scales: np.ndarray | None = None,
     with_ft: bool = False,
+    with_acc: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """Evaluate the Stan-side KF log-likelihoods at every parameter point in
     one compile + one fixed_param run of the G1 harness program
@@ -655,7 +697,9 @@ def stan_kf_loglik_batch(
     With ``with_ft`` (E6) three more follow: `loglik_tvf` (the F_t path at
     `f_scales`, default `generate_f_scales`; constant Q, Z, R),
     `loglik_tvfzqr` (F_t with Z_t, Q_t, R_t) and `loglik_masktvfzqr` (the
-    same on the masked data).
+    same on the masked data). With ``with_acc`` (#17) two more follow:
+    `loglik_acc` and `loglik_accfull` (:func:`generate_accumulators`
+    around the constant system, and around the full masked core).
 
     `sig_figs=18`: CmdStan writes draws as CSV with 6 significant figures by
     default, which alone would exceed G1's 1e-8 tolerance for any
@@ -702,6 +746,7 @@ def stan_kf_loglik_batch(
             "zscale": z_scales,
             "miss": miss.astype(int),
             "fscale": f_scales,
+            **_acc_data(yobs.shape[0], float(data.y[4 + 24])),
         },
         fixed_param=True,
         chains=1,
@@ -723,7 +768,14 @@ def stan_kf_loglik_batch(
         out = out + (fit.stan_variable("loglik_mask")[0], fit.stan_variable("loglik_masktvzqr")[0])
     if with_ft:
         out = out + tuple(fit.stan_variable(k)[0] for k in ("loglik_tvf", "loglik_tvfzqr", "loglik_masktvfzqr"))
+    if with_acc:
+        out = out + tuple(fit.stan_variable(k)[0] for k in ("loglik_acc", "loglik_accfull"))
     return out
+
+
+def _acc_data(t: int, y_level: float) -> dict:
+    acc = generate_accumulators(t, y_level)
+    return {"ypseudo": acc.ypseudo, "acc_load": acc.Lw, "acc_u": acc.u, "acc_c": acc.c, "acc_sd": acc.sd}
 
 
 # ---------------------------------------------------------------------------

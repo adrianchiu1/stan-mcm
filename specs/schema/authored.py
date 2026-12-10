@@ -34,6 +34,14 @@ equation. Missing observations (E7, issue #15): an observable listed in
 rows period by period. Such a series may not enter the model as DATA (a
 lag, a ``mean()``, the data factor of a product, a ``first_obs`` initial
 mean or a ``log_var_diff`` anchor) -- the rejection names the use.
+Restrictions (issue #17): ``restrictions`` declares linear restrictions
+on the states carried as pseudo-observations -- ``window_mean``: the mean
+over a date window of a linear combination of state slots, observed as
+``value`` with a fixed sd (a soft restriction; a small sd makes it nearly
+exact). Each is carried by an accumulator state (macrotoolkit.accumulators)
+that resets at the window start, so the transition becomes time-varying
+(E6) and the pseudo-observation column is missing outside its observation
+period (E7). Outputs read the structural states only.
 Nonlinearities beyond that one bilinear shape, regime switching, mixed
 frequency, time-varying transitions and exact-diffuse initialization are
 rejected with a message.
@@ -43,7 +51,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
 
 from specs.schema.authored_structure import ModelStructure, ModelStructureError, compile_structure
 from specs.schema.equations import EquationSyntaxError, LinearityError, canonical_equation
@@ -193,6 +201,9 @@ class ForecastRule(BaseModel):
 _SLOT_KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\[-(\d+)\])?$")
 
 
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 def parse_slot_key(key: str) -> tuple[str, int]:
     """``"g[-1]"`` -> ``("g", -1)``; ``"tau"`` -> ``("tau", 0)``."""
     m = _SLOT_KEY_RE.match(key.strip())
@@ -211,6 +222,27 @@ class Equations(BaseModel):
 # ---------------------------------------------------------------------------
 # The options model = the model definition
 # ---------------------------------------------------------------------------
+
+
+class WindowMeanRestriction(BaseModel):
+    """Issue #17: ``mean over [start, end] of sum_k of[k] * slot_k`` is
+    observed as ``value`` with measurement sd ``sd`` (fixed, not
+    estimated). ``start``/``end`` are dates (any string pandas parses,
+    e.g. ``1985Q1`` or ``1985-01-01``) matched to the estimation rows,
+    both inclusive; the window must lie inside the estimation sample.
+    ``of`` maps state-slot keys (``z``, ``g[-1]``) to coefficients."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["window_mean"]
+    of: dict[str, float] = Field(min_length=1)
+    start: str
+    end: str
+    value: float
+    sd: float = Field(gt=0)
+
+
+Restriction = Annotated[Union[WindowMeanRestriction], Field(discriminator="kind")]
 
 
 class AuthoredOptions(BaseModel):
@@ -232,8 +264,20 @@ class AuthoredOptions(BaseModel):
     forecast_rules: dict[str, ForecastRule] = Field(default_factory=dict)
     #: E7: observables whose data may have missing (empty) cells.
     missing: list[str] = Field(default_factory=list)
+    #: Issue #17: linear restrictions on the states, as pseudo-observations.
+    restrictions: dict[str, Restriction] = Field(default_factory=dict)
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_restrictions(self, handler):
+        """An empty ``restrictions`` is not serialized, so a model without
+        restrictions keeps the identity it had before they existed
+        (pinned by tests/test_authored_hashes_pinned.py)."""
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("restrictions"):
+            out.pop("restrictions", None)
+        return out
 
     @field_validator("name")
     @classmethod
@@ -330,6 +374,20 @@ class AuthoredOptions(BaseModel):
                     f"data; it is used as {uses}. A missing cell is skipped by the filter's row selection (E7), but a "
                     f"regressor, an initial-state anchor or an SV anchor would need its value."
                 )
+        # Issue #17: restrictions load state slots that exist.
+        for rname, res in self.restrictions.items():
+            if not _IDENT_RE.match(rname):
+                raise ValueError(f"model.options.restrictions: name {rname!r} must be an identifier (letters, digits, _).")
+            for key in res.of:
+                try:
+                    label = parse_slot_key(key)
+                except ValueError as exc:
+                    raise ValueError(f"model.options.restrictions[{rname!r}].of: {exc}") from None
+                if label not in structure.state_labels:
+                    raise ValueError(
+                        f"model.options.restrictions[{rname!r}].of key {key!r} is not a state slot; "
+                        f"slots: {[f'{n}[{o}]' if o else n for n, o in structure.state_labels]}."
+                    )
         self._structure = structure
         return self
 

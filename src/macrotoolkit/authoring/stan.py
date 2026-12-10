@@ -37,6 +37,12 @@ What the template receives, and how it mirrors
   (``sigma_h_<s>``, non-centered ``h0_<s>_raw``, ``nu_<s>``, and
   ``h_<s> = sv_rw_noncentered(mu_h0_<s> + h0_sd * h0_<s>_raw, sigma_h_<s>,
   nu_<s>)`` -- exactly the hand templates' line).
+- ``restrictions`` (issue #17): when declared, the accumulator data
+  (``ypseudo``, ``acc_load``, ``acc_u``, ``acc_c``, ``acc_sd``) and the
+  augmented call -- ``accumulator_F/Q/Z/R`` from
+  ``stan/functions/accumulators.stan`` around the structural matrices,
+  ``yobs`` with the pseudo-observation columns appended; without
+  restrictions nothing of it is rendered.
 - ``kf_loglik`` as a transformed parameter (S6 WP3's mechanism), the
   quantity the fit-time mirror check and the M2 equivalence gate read.
 """
@@ -173,6 +179,7 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
         "params": params,
         "sv_blocks": sv_blocks,
         "no_state_shocks": not meta.state_shocks,
+        "restrictions": list(compiled.restriction_names),
     }
 
 

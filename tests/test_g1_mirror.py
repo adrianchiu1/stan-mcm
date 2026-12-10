@@ -476,3 +476,35 @@ def test_g1_time_varying_F_paths_python_matches_stan() -> None:
                          lambda _p, _d, i=i: float(stan_masktvfzqr[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
     print(f"E6 G1 max |Stan - Python|: tvF {max(d1):.2e} tvFZQR {max(d2):.2e} mask+tvFZQR {max(d3):.2e}")
     print(f"E6 F_t bite: min |ll - ll_tvF| {np.min(np.abs(stan_ll - stan_tvf)):.3f}")
+
+
+# ---------------------------------------------------------------------------
+# Issue #17 (restrictions as accumulator pseudo-observations)
+# ---------------------------------------------------------------------------
+
+
+def test_g1_accumulator_paths_python_matches_stan() -> None:
+    """G1 for the shared accumulator functions (stan/functions/
+    accumulators.stan vs macrotoolkit.accumulators): two overlapping
+    window-mean restrictions around the constant LW system, and around the
+    full time-varying core (F_t, Q_t, Z_t, R_t) on the masked data, at all
+    50 points to G1's 1e-8. The restrictions must bite."""
+    import g1_harness as G
+
+    points = generate_parameter_points(N_PARAM_POINTS, seed=PARAM_SEED)
+    T = SYNTHETIC_DATA.T - 4
+    miss = generate_mask(T)
+    h, q, zs, fs = generate_h_paths(points, T), generate_q_paths(points, T), generate_z_scales(points, T), \
+        G.generate_f_scales(points, T)
+    out = stan_kf_loglik_batch(points, SYNTHETIC_DATA, h_paths=h, q_paths=q, z_scales=zs, miss=miss,
+                               with_mask=True, f_scales=fs, with_ft=True, with_acc=True)
+    stan_ll, stan_masktvfzqr, stan_acc, stan_accfull = out[0], out[11], out[12], out[13]
+    assert np.all(np.isfinite(stan_acc)) and np.all(np.isfinite(stan_accfull))
+    assert np.min(np.abs(stan_ll - stan_acc)) > 1e-2
+    assert np.min(np.abs(stan_masktvfzqr - stan_accfull)) > 1e-2
+    d1 = [compare_loglik(p, SYNTHETIC_DATA, lambda _p, _d: G.python_kf_loglik_acc(_p, _d),
+                         lambda _p, _d, i=i: float(stan_acc[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    d2 = [compare_loglik(p, SYNTHETIC_DATA,
+                         lambda _p, _d, i=i: G.python_kf_loglik_acc(_p, _d, full=(miss, fs[i], zs[i], q[i], h[i])),
+                         lambda _p, _d, i=i: float(stan_accfull[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    print(f"#17 G1 max |Stan - Python|: acc {max(d1):.2e} acc+full masked core {max(d2):.2e}")

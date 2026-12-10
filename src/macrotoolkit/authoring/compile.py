@@ -42,7 +42,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from macrotoolkit.families.base import Const, ExogLag, ObsLag, ObsLagMean, StateSpaceMeta
-from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor
+from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, parse_slot_key
 from specs.schema.authored_structure import CONST_STATE, ModelStructure
 from specs.schema.equations import Expr, Num, evaluate
 
@@ -440,14 +440,77 @@ class CompiledModel:
                 out[f"mu_h0_{shock}"] = float(anchor)
         return out
 
+    # --- restrictions (issue #17) --------------------------------------
+    @property
+    def restriction_names(self) -> tuple[str, ...]:
+        return tuple(self.options.restrictions)
+
+    def accumulators(self, df):
+        """The :class:`~macrotoolkit.accumulators.Accumulators` of the
+        declared restrictions over the estimation rows of the model-ready
+        DataFrame (its ``date`` column), or ``None`` without restrictions.
+        A window mean over periods ``a..b`` (inclusive): the accumulator
+        resets at ``a`` (``c = 0``), weighs each period ``1/(b - a + 1)``,
+        and is observed at ``b``."""
+        if not self.options.restrictions:
+            return None
+        import pandas as pd
+
+        if "date" not in df.columns:
+            raise ValueError("authored restrictions need the model-ready data's 'date' column to place their windows.")
+        return self.accumulators_for_dates(pd.to_datetime(df["date"].to_numpy()[self.lag_depth :]))
+
+    def accumulators_for_dates(self, dates):
+        """:meth:`accumulators` for the ESTIMATION-row dates themselves (a
+        simulation design supplies them)."""
+        if not self.options.restrictions:
+            return None
+        import pandas as pd
+
+        from macrotoolkit.accumulators import Accumulators
+
+        dates = pd.DatetimeIndex(dates)
+        T, n, r = len(dates), self.meta.n_state, len(self.options.restrictions)
+        Lw = np.zeros((r, n))
+        u = np.zeros((T, r))
+        c = np.ones((T, r))
+        sd = np.zeros(r)
+        y = np.full((T, r), np.nan)
+        slots = {lab: i for i, lab in enumerate(self.meta.state_labels)}
+        for i, (name, res) in enumerate(self.options.restrictions.items()):
+            for key, coef in res.of.items():
+                Lw[i, slots[parse_slot_key(key)]] += float(coef)
+            start, end = pd.Timestamp(res.start), pd.Timestamp(res.end)
+            inside = np.flatnonzero((dates >= start) & (dates <= end))
+            if inside.size == 0 or start < dates[0] or end > dates[-1]:
+                raise ValueError(
+                    f"restriction {name!r}: the window {res.start}..{res.end} must lie inside the estimation sample "
+                    f"{dates[0].date()}..{dates[-1].date()} and cover at least one period."
+                )
+            a, b = int(inside[0]), int(inside[-1])
+            u[a : b + 1, i] = 1.0 / float(b - a + 1)
+            c[a, i] = 0.0
+            y[b, i] = float(res.value)
+            sd[i] = float(res.sd)
+        return Accumulators(Lw=Lw, u=u, c=c, sd=sd, ypseudo=y)
+
+    @staticmethod
+    def accumulator_stan_data(acc) -> dict:
+        """The template's restriction data entries (issue #17)."""
+        return {"n_acc": int(acc.r), "ypseudo": acc.ypseudo, "acc_load": acc.Lw, "acc_u": acc.u, "acc_c": acc.c,
+                "acc_sd": acc.sd}
+
     def stan_data(self, df) -> dict:
         """The generic template's ``data`` block from the model-ready
         DataFrame (``T``, ``yobs``, ``x`` when k > 0, ``xi00``, ``P00``,
-        the SV anchors)."""
+        the SV anchors, and the restriction entries when declared)."""
         series = self.series_arrays(df)
         yobs, x = self.regressors(series)
         xi00, P00 = self.initial_state(series)
         data = {"T": int(yobs.shape[0]), "yobs": yobs}
+        acc = self.accumulators(df)
+        if acc is not None:
+            data.update(self.accumulator_stan_data(acc))
         if self.meta.n_state > 0:  # n == 0 (S8 E0): the template builds the zero-size objects in transformed data
             data["xi00"], data["P00"] = xi00, P00
         if x.shape[1] > 0:

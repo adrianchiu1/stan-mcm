@@ -87,7 +87,8 @@ def suite_for(spec_or_path, *, base_dir: str | Path | None = None, data=None, n_
 
 
 def simulate_dataset(compiled: CompiledModel, params: Mapping[str, float], rng: np.random.Generator, T: int, *,
-                     xi00: np.ndarray, P00: np.ndarray, exog_paths: Mapping[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+                     xi00: np.ndarray, P00: np.ndarray, exog_paths: Mapping[str, np.ndarray] | None = None,
+                     return_states: bool = False):
     """One dataset from the model's own equations via the engine --
     exactly the generative model the rendered program's KF likelihood
     defines: ``xi_0 ~ N(xi00, P00)``, SV shocks continue from
@@ -97,7 +98,9 @@ def simulate_dataset(compiled: CompiledModel, params: Mapping[str, float], rng: 
     observable and, for every exogenous series, its FULL path of ``L + T``
     rows (pre-sample rows included) -- supplied by the caller through
     ``exog_paths[e]`` (length ``L + T``, aligned with the dataset rows: lag
-    k of estimation step i is row ``L + i - k``)."""
+    k of estimation step i is row ``L + i - k``). With ``return_states``
+    the drawn state path ``(T, n)`` is returned too (issue #17: the
+    restrictions' pseudo-observations are simulated from it)."""
     from macrotoolkit.authoring.results import DrawMatrices, _noise_models, data_path_rules, presample_exog_seeds
     from macrotoolkit.engine import simulate_forward
     from macrotoolkit.smoother import _psd_sqrt
@@ -127,13 +130,35 @@ def simulate_dataset(compiled: CompiledModel, params: Mapping[str, float], rng: 
     xi_init = xi00 + _psd_sqrt(P00) @ rng.standard_normal(len(xi00))
     out = simulate_forward(F, dm.Q, A, Z, meta, xi_init, {}, exog_seeds, rules, meas_noise, T, rng, state_noise=state_noise, meas_loading=dm.M,
                            loadings=dm.loadings)
-    return {**{o: out["obs"][:, i].copy() for i, o in enumerate(meta.obs_names)}, **out_exog}
+    dataset = {**{o: out["obs"][:, i].copy() for i, o in enumerate(meta.obs_names)}, **out_exog}
+    if return_states:
+        return dataset, np.asarray(out["states"][:T], dtype=np.float64)
+    return dataset
 
 
-def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray, anchors: Mapping[str, float]):
+def simulate_pseudo_observations(acc, states: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Issue #17: the restrictions' pseudo-observations from a simulated
+    state path -- each accumulator run forward exactly as the augmented
+    transition runs it, plus N(0, sd^2) noise in its observed cells (the
+    generative model the augmented likelihood defines). Returns (T, r),
+    NaN outside the observed cells."""
+    T, r = acc.u.shape
+    out = np.full((T, r), np.nan)
+    a = np.zeros(r)
+    for t in range(T):
+        a = acc.c[t] * a + acc.u[t] * (acc.Lw @ states[t])
+        for i in range(r):
+            if not np.isnan(acc.ypseudo[t, i]):
+                out[t, i] = a[i] + acc.sd[i] * rng.standard_normal()
+    return out
+
+
+def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray, anchors: Mapping[str, float], acc=None):
     """The design's Stan data at FIXED anchors: ``L`` zero pre-sample rows
     for the observables (the simulator's zero-seeded registers), the
-    exogenous series' full simulated/supplied paths."""
+    exogenous series' full simulated/supplied paths, and (issue #17) the
+    restrictions' entries with the dataset's simulated pseudo-observations
+    (``dataset["__ypseudo__"]``)."""
 
     def stan_data(dataset: Mapping[str, np.ndarray]) -> dict:
         L = compiled.lag_depth
@@ -145,6 +170,10 @@ def _fixed_stan_data(compiled: CompiledModel, xi00: np.ndarray, P00: np.ndarray,
         if x.shape[1] > 0:
             data["x"] = x
         data.update({k: float(v) for k, v in anchors.items()})
+        if acc is not None:
+            import dataclasses
+
+            data.update(compiled.accumulator_stan_data(dataclasses.replace(acc, ypseudo=np.asarray(dataset["__ypseudo__"]))))
         return data
 
     return stan_data
@@ -165,8 +194,16 @@ def _ranked(compiled: CompiledModel, anchors: Mapping[str, float], priors: Mappi
     return out
 
 
-def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float] | None, exog_paths):
+def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float] | None, exog_paths, dates=None):
     compiled = compiled_for_spec(spec)
+    acc = None
+    if compiled.restriction_names:
+        if dates is None or len(dates) != T:
+            raise ValueError(
+                f"authored model {compiled.name!r} declares restrictions {list(compiled.restriction_names)}: a "
+                f"simulation design needs the T = {T} estimation-row `dates` to place their windows."
+            )
+        acc = compiled.accumulators_for_dates(dates)
     priors = compiled.resolve_priors(spec.priors)
     anchors = dict(anchors or {})
     for s in compiled.sv_shocks:
@@ -178,19 +215,24 @@ def _design_pieces(spec: RunSpec, T: int, xi00, P00, anchors: Mapping[str, float
         return compiled.sample_prior_params(priors, rng, anchors)
 
     def simulate(params: dict, rng: np.random.Generator):
-        return simulate_dataset(compiled, params, rng, T, xi00=xi00, P00=P00, exog_paths=exog_paths)
+        if acc is None:
+            return simulate_dataset(compiled, params, rng, T, xi00=xi00, P00=P00, exog_paths=exog_paths)
+        dataset, states = simulate_dataset(compiled, params, rng, T, xi00=xi00, P00=P00, exog_paths=exog_paths, return_states=True)
+        dataset["__ypseudo__"] = simulate_pseudo_observations(acc, states, rng)
+        return dataset
 
-    return compiled, priors, anchors, draw_prior, simulate, _fixed_stan_data(compiled, xi00, P00, anchors)
+    return compiled, priors, anchors, draw_prior, simulate, _fixed_stan_data(compiled, xi00, P00, anchors, acc)
 
 
 def recovery_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_datasets: int, seed_base: int,
-                    anchors: Mapping[str, float] | None = None, exog_paths=None, bias_params: Sequence[str] | None = None, **sampler):
+                    anchors: Mapping[str, float] | None = None, exog_paths=None, bias_params: Sequence[str] | None = None,
+                    dates=None, **sampler):
     """A :class:`RecoveryDesign` (G2's shape) for an authored spec at FIXED
     initial-state / h_0 anchors (the G3/G4/UCSV fixed-anchor pattern: the
     simulator draws before any data exists). Not run here."""
     from macrotoolkit.validation.recovery import RecoveryDesign
 
-    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths)
+    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths, dates)
     ranked = _ranked(compiled, anchors, priors)
     return RecoveryDesign(
         name=name, family="authored", model_options=spec.model.options, prior_overrides=dict(spec.priors),
@@ -201,13 +243,13 @@ def recovery_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_datasets: 
 
 
 def sbc_design(spec: RunSpec, *, name: str, T: int, xi00, P00, n_replications: int, rank_draws: int, rank_bins: int, seed_base: int,
-               anchors: Mapping[str, float] | None = None, exog_paths=None, **sampler):
+               anchors: Mapping[str, float] | None = None, exog_paths=None, dates=None, **sampler):
     """An :class:`SbcDesign` (G3/G4's shape) for an authored spec at fixed
     anchors. Constructing it is NOT pre-registering it: record the
     constants in DECISIONS.md before any run (ENGINEERING.md rung 3)."""
     from macrotoolkit.validation.sbc import SbcDesign
 
-    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths)
+    compiled, priors, anchors, draw_prior, simulate, stan_data = _design_pieces(spec, T, xi00, P00, anchors, exog_paths, dates)
     return SbcDesign(
         name=name, family="authored", model_options=spec.model.options, prior_overrides=dict(spec.priors),
         draw_prior=draw_prior, simulate=simulate, stan_data=stan_data, ranked_params=_ranked(compiled, anchors, priors),

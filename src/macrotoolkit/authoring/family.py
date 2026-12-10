@@ -73,7 +73,26 @@ def python_kf_loglik(compiled: CompiledModel, params: dict, stan_data: dict, h: 
     xi00 = stan_data["xi00"] if "xi00" in stan_data else np.zeros(n)
     P00 = stan_data["P00"] if "P00" in stan_data else np.zeros((n, n))
     F, Q, A, Z, R = compiled.build_matrices(params, h=h or None, T=T, x=x)
+    acc = accumulators_from_stan_data(stan_data)
+    if acc is not None:  # issue #17: the restrictions' accumulator augmentation, as the template stamps it
+        from macrotoolkit.accumulators import augment_system
+
+        return kalman_loglik(*augment_system(stan_data["yobs"], x, F, Q, A, Z, R, xi00, P00, acc))
     return kalman_loglik(stan_data["yobs"], x, F, Q, A, Z, R, xi00, P00)
+
+
+def accumulators_from_stan_data(stan_data: dict):
+    """The :class:`~macrotoolkit.accumulators.Accumulators` a Stan data dict
+    carries (issue #17), or ``None``."""
+    if "acc_load" not in stan_data:
+        return None
+    from macrotoolkit.accumulators import Accumulators
+
+    return Accumulators(
+        Lw=np.asarray(stan_data["acc_load"], dtype=np.float64), u=np.asarray(stan_data["acc_u"], dtype=np.float64),
+        c=np.asarray(stan_data["acc_c"], dtype=np.float64), sd=np.asarray(stan_data["acc_sd"], dtype=np.float64),
+        ypseudo=np.asarray(stan_data["ypseudo"], dtype=np.float64),
+    )
 
 
 def mirror_points(spec, stan_data: dict, n: int, rng: np.random.Generator):

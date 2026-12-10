@@ -65,6 +65,13 @@ def init(mean: float | dict, sd: float) -> dict:
     return {"mean": mean, "sd": float(sd)}
 
 
+def window_mean(of: Mapping[str, float] | str, *, start: str, end: str, value: float, sd: float) -> dict:
+    """Issue #17: the mean of ``of`` (a state-slot key, or slot -> coefficient)
+    over ``start..end`` observed as ``value`` with sd ``sd``."""
+    return {"kind": "window_mean", "of": {of: 1.0} if isinstance(of, str) else dict(of), "start": str(start),
+            "end": str(end), "value": float(value), "sd": float(sd)}
+
+
 def forecast(rule: str, *, value: float | None = None, terms: Mapping[str, float] | None = None) -> dict:
     out: dict[str, Any] = {"rule": rule}
     if value is not None:
@@ -93,6 +100,7 @@ class Model:
         exogenous: list[str] | None = None,
         forecast_rules: Mapping[str, dict] | None = None,
         missing: list[str] | None = None,
+        restrictions: Mapping[str, dict] | None = None,
     ) -> None:
         raw = {
             "name": name,
@@ -104,6 +112,7 @@ class Model:
             "initial_state": {k: dict(v) for k, v in (initial_state or {}).items()},
             "forecast_rules": {k: dict(v) for k, v in (forecast_rules or {}).items()},
             "missing": list(missing or []),
+            "restrictions": {k: dict(v) for k, v in (restrictions or {}).items()},
         }
         self.options = AuthoredOptions.model_validate(raw)
 
