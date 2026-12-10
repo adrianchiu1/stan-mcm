@@ -3,6 +3,13 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #22 recovery: PASS (pre-registered gate, run once on the
+  fixed simulator).** Pooled coverage 0.875 (band [0.80, 0.97]). Per
+  parameter: a1 0.75, a2 0.80, k 0.80, rho1 0.95, rho2 1.00, b 0.75,
+  v_ys 0.90, v_g 0.95, v_pi 0.90, v_h_e_is 0.95. 0 divergences. The largest
+  bias |t| is 1.52 (v_g); the others are b -0.66, v_ys 0.32, v_pi 0.21 and
+  v_h_e_is -1.33. 20 datasets, 1522 s.
+
 - **2026-12-10 — #22: the first recovery launch was stopped, before it
   printed a verdict, for a simulator bug; re-run under the same
   pre-registration.** The numerics review (mandatory pass) found that every
