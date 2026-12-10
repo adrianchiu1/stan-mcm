@@ -3,6 +3,34 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — E7 numerics review, disposition.** The mandatory
+  numerics-reviewer pass over the E7 change set found **no must-fix**: the
+  complete-data branch is the pre-E7 arithmetic (bit-identical on all 50 G1
+  points in its own pure-Python run), the partial and empty branches match
+  Stan operation for operation, `R[o, o]` is the right marginal for a dense
+  R, and the DK plus-path mask is the Durbin-Koopman (2012, sec. 4.10)
+  construction. Four should-fix items, all taken:
+  (1) and (2) *loud data path* -- the filter now reads any NaN as "not
+  observed", and `validate(data=DataFrame)` bypasses the loader, so
+  `CompiledModel.regressors` (shared by the fit and validate) now refuses a
+  NaN in an observable not declared under `missing`, and a declared
+  observable with no observed value in the estimation rows (which would fit
+  the prior silently). lw_sv and ucsv keep the loader's no-missing rule.
+  (3) *coverage* -- the joint-Gaussian oracle now also runs on a dense
+  R_t = M D_t M' path with a Z_t path (worst relative difference 2.2e-13),
+  and the DK zero-noise seam on the same masked dense-R / Z_t case; the
+  plus-path mask line was mutation-checked (removing it fails the DK
+  convergence test, variance z 19.4).
+  (4) `_kf_core` is now one `if m_t == 0 / else` so every name the update
+  uses is defined on its own path (numba typing no longer relies on
+  dominance); arithmetic unchanged, the pre-mask pin still holds exactly.
+  Notes kept, not acted on: `compute_historical_decomposition_draws` called
+  directly on a model with missing cells returns NaN (the UI omits HD with
+  its reason); literal "NA"/"n/a" cells count as empty under pandas' default
+  parsing; the handbook authored specs re-identify too (`missing: []` is
+  dumped and the Stan source hash changed) -- their run ids are derived,
+  not pinned.
+
 - **2026-12-10 — E7 landed: missing observations in the shared filter
   (issue #15; the first of the eight HLW-SV-V3a capabilities).** Baseline
   at start (fresh container, CmdStan 2.36.0, arviz pinned < 1 -- a fresh

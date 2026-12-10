@@ -101,6 +101,20 @@ def test_loader_accepts_empty_cells_only_where_declared(tmp_path: Path) -> None:
         load_data(spec, base_dir=tmp_path)
 
 
+def test_compiled_data_path_is_loud_about_undeclared_or_empty_series() -> None:
+    """The filter reads NaN as "not observed", so the authored data path
+    (shared by the fit and by ``validate(data=DataFrame)``, which bypasses
+    the loader) allows NaN only in a declared column, and refuses a declared
+    column with no observed value in the estimation rows."""
+    df = _data()
+    with pytest.raises(ValueError, match=r"observable 'm' has \d+ missing/NaN value\(s\).*not declared under `missing`"):
+        mf_trend(missing=("q",)).compiled().stan_data(df)
+    empty = df.assign(q=np.nan)
+    with pytest.raises(ValueError, match=r"observable 'q' \(declared missing\) has no observed value"):
+        mf_trend(missing=("m", "q")).compiled().stan_data(empty)
+    assert np.isnan(mf_trend(missing=("m", "q")).compiled().stan_data(df)["yobs"]).any()
+
+
 # ---------------------------------------------------------------------------
 # The rendered program vs the Python mirror on a sparse pattern
 # ---------------------------------------------------------------------------

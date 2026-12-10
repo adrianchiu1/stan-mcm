@@ -370,6 +370,25 @@ class CompiledModel:
                 f"feedback map + 1 estimation row); the trimmed data has {n_rows}. data.sample.start must include the lag rows."
             )
         yobs = np.column_stack([series[name][L : L + T] for name in self.meta.obs_names])
+        # E7 review: NaN in yobs is read by the filter as "not observed", so
+        # it is allowed only in a column the spec declares under `missing`,
+        # and a declared column must still be observed at least once in the
+        # estimation rows (an all-empty column would fit the prior silently).
+        declared = set(self.options.missing)
+        for j, name in enumerate(self.meta.obs_names):
+            n_nan = int(np.isnan(yobs[:, j]).sum())
+            if name not in declared and n_nan:
+                raise ValueError(
+                    f"authored model {self.name!r}: observable {name!r} has {n_nan} missing/NaN value(s) in the "
+                    f"estimation rows but is not declared under `missing`. Declare it there if the gaps are real "
+                    f"(the filter then skips those cells), or fix the data."
+                )
+            if name in declared and n_nan == T:
+                raise ValueError(
+                    f"authored model {self.name!r}: observable {name!r} (declared missing) has no observed value in "
+                    f"the {T} estimation rows -- the fit would return the prior for everything it informs. "
+                    f"Check the data mapping."
+                )
         cols = []
         for term in self.meta.feedback_map:
             if isinstance(term, Const):

@@ -342,27 +342,30 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
                 obs_idx[m_t] = j
                 m_t += 1
 
-        if m_t == m:
-            err = yobs[t] - A.T @ x[t] - Z[t] @ xi_tp
-            S = Z[t] @ P_tp @ Z[t].T + R[t]
-            Zo = Z[t]
-        elif m_t > 0:
-            o = obs_idx[:m_t]
-            ax = A.T @ x[t]
-            Zo = np.empty((m_t, n))
-            So = np.empty((m_t, m_t))
-            yo = np.empty(m_t)
-            axo = np.empty(m_t)
-            for a in range(m_t):
-                yo[a] = yobs[t, o[a]]
-                axo[a] = ax[o[a]]
-                for b in range(n):
-                    Zo[a, b] = Z[t, o[a], b]
-                for b in range(m_t):
-                    So[a, b] = R[t, o[a], o[b]]
-            err = yo - axo - Zo @ xi_tp
-            S = Zo @ P_tp @ Zo.T + So
-        if m_t > 0:
+        if m_t == 0:
+            xi_tt = xi_tp.copy()
+            P_tt = P_tp.copy()
+        else:
+            if m_t == m:
+                err = yobs[t] - A.T @ x[t] - Z[t] @ xi_tp
+                S = Z[t] @ P_tp @ Z[t].T + R[t]
+                Zo = Z[t]
+            else:
+                o = obs_idx[:m_t]
+                ax = A.T @ x[t]
+                Zo = np.empty((m_t, n))
+                So = np.empty((m_t, m_t))
+                yo = np.empty(m_t)
+                axo = np.empty(m_t)
+                for a in range(m_t):
+                    yo[a] = yobs[t, o[a]]
+                    axo[a] = ax[o[a]]
+                    for b in range(n):
+                        Zo[a, b] = Z[t, o[a], b]
+                    for b in range(m_t):
+                        So[a, b] = R[t, o[a], o[b]]
+                err = yo - axo - Zo @ xi_tp
+                S = Zo @ P_tp @ Zo.T + So
             S = 0.5 * (S + S.T)
             L = np.linalg.cholesky(S)
             logdet = 0.0
@@ -377,9 +380,6 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
             xi_tt = xi_tp + K @ err
             P_tt = P_tp - K @ ZP
             P_tt = 0.5 * (P_tt + P_tt.T)
-        else:
-            xi_tt = xi_tp.copy()
-            P_tt = P_tp.copy()
 
         if want_states:
             xi_pred[t] = xi_tp

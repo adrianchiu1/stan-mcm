@@ -192,7 +192,11 @@ def test_dk_zero_noise_reproduces_masked_rts_smooth_with_dense_R_and_Z_path() ->
     R_path, Z_path = _dense_R_and_Z_paths(p, R, seed=200)
     yobs = apply_mask(_YOBS, _MISS)
     sm = kalman_smoother(yobs, _X, F, Q, A, Z_path, R_path, _XI00, _P00)["xi_smooth"]
-    d = simulate_smoother_draw(yobs, _X, F, Q, A, Z_path, R_path, _XI00, _P00, np.random.default_rng(0), zero_noise=True)
+    from macrotoolkit.families.lw_sv import LW_STATE_META  # the meta-driven shock recovery handles a Z_t path
+
+    d = simulate_smoother_draw(
+        yobs, _X, F, Q, A, Z_path, R_path, _XI00, _P00, np.random.default_rng(0), zero_noise=True, meta=LW_STATE_META
+    )
     np.testing.assert_allclose(d.xi_draw, sm, rtol=0, atol=1e-9)
 
 

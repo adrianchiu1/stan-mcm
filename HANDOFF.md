@@ -82,13 +82,28 @@ exogenous series (lag 0 included) -- compile and estimate:
   loop) -- that is the hook. Primiceri's model also needs a STOCHASTIC
   volatility on the COEFFICIENT shocks' covariance (a full `Q_t` -- S6
   gives the diagonal) and the A_t (contemporaneous) drift; scope it.
-- **E7 (missing observations)** is a row-selection filter step in both
-  mirrors (`kalman_loglik_tv.stan` + `_kf_core`): per period, keep the
-  observed rows of `yobs`, `Z_t`, `R_t` (`A'x_t` too); the DK plus path
-  and `recover_shocks` must skip the missing rows; the data loader must
-  stop rejecting NaN for a family that declares missing-data support;
-  the capability matrix says how (the DFM / mixed-frequency row). G1
-  needs a masked path.
+- **E7 (missing observations) is BUILT** (2026-12-10, issue #15): the
+  shared core skips NaN cells per period (row selection of `yobs`, `Z_t`,
+  `R_t`, `A'x_t`; no update when nothing is observed), the complete-data
+  arithmetic is pinned exactly (`tests/fixtures/g1/pre_mask_loglik.csv`),
+  the DK plus path carries the mask, and authored models declare the
+  series that may be missing under `model.options.missing`.
+  `CompiledModel.regressors` refuses NaN in an undeclared observable and a
+  declared one that is never observed. HD is omitted for such models
+  (the identity does not hold with unobserved cells). Details:
+  DECISIONS.md, the two 2026-12-10 E7 entries.
+- **The HLW-SV-V3a sequence (issues #16 to #23)** builds what rstar-mcm's
+  production LE1/GE1 needs, in this order, one PR each, stacked on
+  `claude/happy-planck-ydoe8u`: E6 F_t (#16), a window-mean linear
+  restriction as a declared pseudo-observation (#17), temporal-aggregate
+  ties to external estimates (#18), the Phillips curve with a constant and
+  free lag weights (#19), filtered output excluding pseudo-observations
+  (#20), a check of pulse dummies / c = 1 / SV on IS and PC (#21), prior
+  and SV extensions -- inverse-gamma variances, dependent bounds,
+  fixed-start SV (#22) -- and the end-to-end check against rstar's V3a on
+  US data: log density at 20 points to 1e-8 and a full fit against the
+  stored posterior (#23). rstar-mcm is read-only from here; changes it
+  would need go into a note for its owner.
 - **Coefficient states are STRUCTURE in the outputs** (plan decision 6):
   the HD holds them at the drawn path, IRFs condition on
   `outputs.irf_dates`, and coefficient-only shocks are OMITTED from the
@@ -301,10 +316,10 @@ check, `mtk validate`. Details in README.md's ladder table,
 
 ## What's next after S9
 
-1. **E6 -- time-varying transition paths (Primiceri 2005)** and **E7 --
-   missing observations / mixed frequency** (the DFM row of the
-   capability matrix; Chapter 3 example 5 is the mixed-frequency VAR):
-   see the warnings above for the playbook each follows.
+1. **E6 -- time-varying transition paths (Primiceri 2005)**, then the
+   rest of the HLW-SV-V3a sequence (issues #17 to #23; see the warnings
+   above). E7 (missing observations) is built; Chapter 3 example 5 (the
+   mixed-frequency VAR) can now be written on it.
 2. **The S8 leftovers**: the two large handbook smoke runs
    (`ch2_signs_11var`, `ch3_dfm_uk_panel` -- HANDOFF's S8 section said
    how; budget an hour or more each), the FAVAR's rate block (the E5
