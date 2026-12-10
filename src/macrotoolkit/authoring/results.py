@@ -438,7 +438,7 @@ def irf_shock_size(compiled: CompiledModel, shock: str, dm: DrawMatrices, irf_vo
     """One-sd shock: the draw's constant scale, or ``exp(h_ref/2)`` with
     ``h_ref`` = h[-1] (end_of_sample) or mean(h) (sample_mean)."""
     if shock not in compiled.sv_shocks:
-        return float(dm.extras[compiled.structure.shock_scale_param[shock]])
+        return compiled.shock_sd(shock, dm.extras)
     h = dm.extras[f"h_{shock}"]
     if irf_vol_reference == "end_of_sample":
         h_ref = float(h[-1])
@@ -607,14 +607,13 @@ def _noise_models(compiled: CompiledModel, dm: DrawMatrices, h_last: Mapping[str
     from the draw's terminal h (or the supplied ``h_last``), constant
     shocks at the draw's scale."""
     meta = compiled.meta
-    st = compiled.structure
 
     def h_of(s: str) -> float:
         return float(h_last[s]) if h_last is not None else float(dm.extras[f"h_{s}"][-1])
 
     sv_state = {s: h_of(s) for s in meta.state_shocks if s in compiled.sv_shocks}
     sigma_h_state = {s: float(dm.extras[f"sigma_h_{s}"]) for s in sv_state}
-    const_state = {s: float(dm.extras[st.shock_scale_param[s]]) for s in meta.state_shocks if s not in compiled.sv_shocks}
+    const_state = {s: compiled.shock_sd(s, dm.extras) for s in meta.state_shocks if s not in compiled.sv_shocks}
     state_noise = RandomWalkLogVarianceStateNoise(meta, sv_state, sigma_h_state, const_state)
     sds, hl, sh = {}, {}, {}
     for j, s in enumerate(meta.measurement_shocks):
@@ -622,7 +621,7 @@ def _noise_models(compiled: CompiledModel, dm: DrawMatrices, h_last: Mapping[str
             hl[j] = h_of(s)
             sh[j] = float(dm.extras[f"sigma_h_{s}"])
         else:
-            sds[j] = float(dm.extras[st.shock_scale_param[s]])
+            sds[j] = compiled.shock_sd(s, dm.extras)
     meas_noise = MixedMeasurementNoise(sds, hl, sh, meta.n_meas_shocks)
     return state_noise, meas_noise
 

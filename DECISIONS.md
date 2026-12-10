@@ -3,6 +3,23 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #22: the first recovery launch was stopped, before it
+  printed a verdict, for a simulator bug; re-run under the same
+  pre-registration.** The numerics review (mandatory pass) found that every
+  simulator read a `var:` shock's parameter as an sd: the dataset simulator
+  behind recovery and SBC (`_noise_models`), the forecast and
+  prior-predictive noise, `irf_shock_size`, and the VAR impact matrix
+  (`var.py`). Only the Stan program and `build_Q`/`build_R` read it as the
+  variance. So the launched recovery was simulating its data from a model
+  other than the one it estimated. Its output was empty when it was
+  stopped: no dataset had been scored and no verdict had been printed. The
+  fix is one helper, `CompiledModel.shock_sd` (sqrt(v) for a `var:` shock),
+  used at all four sites. `test_simulators_draw_a_var_shock_with_sd_sqrt_v`
+  fails on the old code (simulated sd 0.0100 against 0.1) and passes on the
+  new. The pre-registered constants below are unchanged. Recovery and SBC
+  are run once each from the start, recovery first, and their verdicts
+  are recorded as they come.
+
 - **2026-12-10 — #22 recovery and SBC pre-registration (before any
   run).** Model: `tests/test_e22_priors_sv.py::gate_model` -- y = y* +
   a1 (y[-1] - y*[-1]) + a2 (y[-2] - y*[-2]) + e_is; p = k + rho1 p[-1] +

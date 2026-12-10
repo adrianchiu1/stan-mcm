@@ -219,6 +219,31 @@ def test_prior_sampler_matches_the_stamped_priors() -> None:
     assert abs(np.mean(a2) - mean_a2) < 4 * np.std(a2) / np.sqrt(len(a2)), (np.mean(a2), mean_a2)
 
 
+def test_simulators_draw_a_var_shock_with_sd_sqrt_v() -> None:
+    """A ``var:`` shock's parameter is a variance everywhere a simulator
+    reads it (the dataset simulator behind recovery and SBC, the forecast
+    and prior-predictive noise, the IRF size): sd = sqrt(v), not v.
+    v < 1 and v > 1 are both used, so the wrong reading fails either way."""
+    from macrotoolkit.authoring.results import DrawMatrices, irf_shock_size
+    from macrotoolkit.authoring.validation import simulate_dataset
+
+    m = au.Model("e22_var_sim", observables=["y"], measurement=["y = tau + e"], transition=["tau = tau[-1] + eta"],
+                 parameters={"v_e": au.inv_gamma(3.0, 2.0), "v_eta": au.inv_gamma(3.0, 0.02)},
+                 shocks={"e": au.variance_shock("v_e"), "eta": au.variance_shock("v_eta")},
+                 initial_state={"tau": au.init(0.0, 1.0)})
+    c = m.compiled()
+    params = {"v_e": 4.0, "v_eta": 0.01}
+    data, states = simulate_dataset(c, params, np.random.default_rng(SEED), 20_000, xi00=np.zeros(1), P00=np.zeros((1, 1)),
+                                    return_states=True)
+    tau = states[:, 0]
+    assert np.std(np.diff(tau)) == pytest.approx(0.1, rel=0.03)
+    assert np.std(data["y"] - tau) == pytest.approx(2.0, rel=0.03)
+    dm = DrawMatrices(F=c.build_F(params), Q=c.build_Q(params), A=c.build_A(params), Z=c.build_Z(params), R=c.build_R(params),
+                      extras=dict(params))
+    assert irf_shock_size(c, "eta", dm, "end_of_sample") == pytest.approx(0.1)
+    assert c.shock_sd("e", params) == 2.0 and c.shock_sd("eta", params) == pytest.approx(0.1)
+
+
 # ---------------------------------------------------------------------------
 # The rendered program vs the Python mirror
 # ---------------------------------------------------------------------------

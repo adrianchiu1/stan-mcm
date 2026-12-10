@@ -216,6 +216,16 @@ class CompiledModel:
         """Issue #22: the shock's parameter carries its VARIANCE (``var:``)."""
         return self.options.shocks[shock].var is not None
 
+    def shock_sd(self, shock: str, params: Mapping[str, float]) -> float:
+        """A constant shock's STANDARD DEVIATION at a parameter point (or a
+        draw's extras): the scale parameter itself, or the square root of a
+        ``var:`` shock's variance parameter (issue #22). The one place a
+        simulator turns the declared parameter into an sd."""
+        if shock in self.sv_shocks:
+            raise ValueError(f"shock_sd: shock {shock!r} has SV; its sd is exp(h/2) along the path.")
+        value = float(params[self.structure.shock_scale_param[shock]])
+        return float(np.sqrt(value)) if self.shock_is_variance(shock) else value
+
     def shock_variance_expr(self, shock: str) -> str:
         """How the shock's VARIANCE is written in Stan: ``square(sigma)``
         for a constant scale, the parameter itself for a ``var:`` shock

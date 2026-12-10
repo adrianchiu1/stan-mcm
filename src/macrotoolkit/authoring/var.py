@@ -260,5 +260,5 @@ def reduced_form(compiled, params: Mapping[str, float]) -> dict[str, np.ndarray]
     M = compiled.build_M(params)
     if M is None:
         M = np.eye(compiled.meta.n_obs)
-    sds = np.array([float(params[compiled.structure.shock_scale_param[s]]) for s in compiled.meta.measurement_shocks])
+    sds = np.array([compiled.shock_sd(s, params) for s in compiled.meta.measurement_shocks])
     return {"B": A, "Sigma": R, "impact": M * sds[None, :]}
