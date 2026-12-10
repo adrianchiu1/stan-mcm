@@ -117,7 +117,7 @@ def preview() -> tuple[pd.PeriodIndex, np.ndarray, dict]:
 
 
 def from_run(run_dir: Path) -> tuple[pd.PeriodIndex, np.ndarray, dict]:
-    """Per posterior draw of a stan-mcm V3a run: the coefficients and the smoothed gap of the same draw."""
+    """Per posterior draw of a stan-mcm V3a or V3b run: the coefficients and the smoothed gap of the same draw."""
     from macrotoolkit.authoring.results import _flatten, compute_state_draws, load_authored_run
 
     dates, p, _ = load_p()
@@ -131,7 +131,8 @@ def from_run(run_dir: Path) -> tuple[pd.PeriodIndex, np.ndarray, dict]:
         raise RuntimeError("the run's p is not the data file's p on the estimation quarters")
     gap = np.full((len(idx), len(dates)), np.nan)
     gap[:, pos] = np.asarray(sm.observables["y"], float)[None, :] - sm.states["ystar"]
-    coef = {k: np.asarray(flat[k], float)[idx] for k in ("k", "rho1", "rho2", "b")}
+    # V3b fixes k = 0 (its spec has no k): the constant component is then zero
+    coef = {k: (np.asarray(flat[k], float)[idx] if k in flat else np.zeros(len(idx))) for k in ("k", "rho1", "rho2", "b")}
     start = int(pos[0]) + 1
     comps = decompose(p, gap, coef["k"], coef["rho1"], coef["rho2"], coef["b"], start)
     meta = {"run_dir": str(run_dir), "n_draws": int(len(idx)), "start": str(dates[start]),

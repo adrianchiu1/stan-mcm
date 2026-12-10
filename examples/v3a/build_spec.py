@@ -43,17 +43,21 @@ YEARS = list(range(1985, 2006))
 IS = ("y = ystar + a1*(y[-1] - ystar[-1]) + a2*(y[-2] - ystar[-2]) + a_r/2*(r[-1] + r[-2])"
       " - a_r/2*(g[-1] + z[-1] + g[-2] + z[-2]) + phi1*d1 + phi2*d2 + phi3*d3 + e_is")
 PC = "p = k + rho1*p[-1] + rho2*mean(p[-2], p[-3], p[-4]) + b*(y[-1] - ystar[-1]) + e_pi"
+#: V3b (examples/v3b): the same curve with k = 0 exactly, as HLW's has no constant.
+PC_NO_CONSTANT = "p = rho1*p[-1] + rho2*mean(p[-2], p[-3], p[-4]) + b*(y[-1] - ystar[-1]) + e_pi"
 
 #: rstar's hlw_sv_v1.PRIORS (inverse gamma: shape, scale; normals: mean, sd).
 IG = {"ys": (1.1168, 0.039302), "g": (1.620334, 0.012241), "z": (1.3562433435960242, 0.0017609268462307017),
       "hI": (1.1168, 0.009826), "hP": (3.0, 2 * 0.15 ** 2)}
 
 
-def v3a_model() -> au.Model:
+def v3a_model(pc_constant: bool = True, name: str = "hlw_sv_v3a") -> au.Model:
+    """V3a; with ``pc_constant=False`` the Phillips curve has no k (V3b)."""
     g0 = au.mean_diff("y", FIRST, 4.0)
+    k_prior = {"k": au.normal(0.0, 1.0)} if pc_constant else {}
     return au.Model(
-        "hlw_sv_v3a", observables=["y", "p"], exogenous=["r", "d1", "d2", "d3"], auxiliary=["gap_off"],
-        measurement=[IS, PC],
+        name, observables=["y", "p"], exogenous=["r", "d1", "d2", "d3"], auxiliary=["gap_off"],
+        measurement=[IS, PC if pc_constant else PC_NO_CONSTANT],
         transition=["ystar = ystar[-1] + g[-1]/4 + eta", "g = g[-1] + e_g", "z = z[-1] + e_z"],
         parameters={
             "v_ys": au.inv_gamma(*IG["ys"]), "v_g": au.inv_gamma(*IG["g"]), "v_z": au.inv_gamma(*IG["z"]),
@@ -61,7 +65,7 @@ def v3a_model() -> au.Model:
             "a1": au.normal(1.2, 0.5, lower="a2 - 1", upper="1 - a2"),
             "a_r": au.normal(-0.05, 0.1, upper=0.0),
             "phi1": au.normal(0.0, 10.0), "phi2": au.normal(0.0, 10.0), "phi3": au.normal(0.0, 10.0),
-            "k": au.normal(0.0, 1.0),
+            **k_prior,
             "rho2": au.normal(0.3, 0.3, lower=-1.0, upper=1.0),
             "rho1": au.normal(0.5, 0.3, lower=-1.0, upper=[1.0, "1 - rho2"]),
             "b": au.normal(0.1, 0.5, lower=0.0),
@@ -81,10 +85,10 @@ def v3a_model() -> au.Model:
     )
 
 
-def v3a_spec(**sampler):
+def v3a_spec(model: au.Model | None = None, data_file: str = "data/us_v3a.csv", **sampler):
     return mtk.spec(
-        "authored", options=v3a_model(),
-        data={"file": "data/us_v3a.csv", "date_column": "date",
+        "authored", options=model if model is not None else v3a_model(),
+        data={"file": data_file, "date_column": "date",
               "mapping": {s: s for s in ("y", "p", "r", "d1", "d2", "d3", "gap_off")}},
         # rstar's settings (run_stan.SETTINGS) and its base seed (hlw_sv_v1.SEED)
         sampler={"chains": 4, "warmup": 1500, "sampling": 1500, "adapt_delta": 0.95, "max_treedepth": 12,
