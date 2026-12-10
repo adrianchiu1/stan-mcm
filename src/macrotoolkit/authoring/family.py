@@ -78,6 +78,8 @@ def python_kf_loglik(compiled: CompiledModel, params: dict, stan_data: dict, h: 
     n = compiled.meta.n_state
     xi00 = stan_data["xi00"] if "xi00" in stan_data else np.zeros(n)
     P00 = stan_data["P00"] if "P00" in stan_data else np.zeros((n, n))
+    if compiled.options.filter == "sequential":  # issue #25
+        return python_kf_loglik_seq(compiled, params, stan_data, h, x, xi00, P00)
     F, Q, A, Z, R = compiled.build_matrices(params, h=h or None, T=T, x=x)
     acc = accumulators_from_stan_data(stan_data)
     if acc is not None:  # issue #17: the restrictions' accumulator augmentation, as the template stamps it
@@ -85,6 +87,45 @@ def python_kf_loglik(compiled: CompiledModel, params: dict, stan_data: dict, h: 
 
         return kalman_loglik(*augment_system(stan_data["yobs"], x, F, Q, A, Z, R, xi00, P00, acc))
     return kalman_loglik(stan_data["yobs"], x, F, Q, A, Z, R, xi00, P00)
+
+
+def python_kf_loglik_seq(compiled: CompiledModel, params: dict, stan_data: dict, h, x, xi00, P00) -> float:
+    """Issue #25: the sequential filter's inputs exactly as the template
+    stamps them -- shock loadings ``Bq`` (augmented ``[Bq; W_t Bq]`` with
+    restrictions), per-shock variances ``vq``, the diagonal ``rd`` of R
+    (``acc_sd**2`` appended), ``ax = x A`` -- and
+    :func:`~macrotoolkit.smoother.kalman_loglik_seq`."""
+    from macrotoolkit.smoother import kalman_loglik_seq
+
+    T = int(stan_data["T"])
+    F, _Q, A, Z, R = compiled.build_matrices(params, h=h or None, T=T, x=x)
+    meta = compiled.meta
+    Bq = meta.loading_matrix()
+    vq = [compiled._shock_variance(s, params, h) for s in meta.state_shocks]
+    if any(np.ndim(v) for v in vq):
+        vq = np.column_stack([np.broadcast_to(v, (T,)) for v in vq])
+    else:
+        vq = np.asarray(vq, dtype=np.float64).reshape(len(vq))
+    R = np.asarray(R, dtype=np.float64)
+    rd = np.stack([np.diagonal(r) for r in R]) if R.ndim == 3 else np.tile(np.diagonal(R), (T, 1))
+    ax = np.asarray(x, dtype=np.float64) @ np.asarray(A, dtype=np.float64)
+    yobs = np.asarray(stan_data["yobs"], dtype=np.float64)
+    acc = accumulators_from_stan_data(stan_data)
+    if acc is not None:
+        from macrotoolkit.accumulators import accumulator_F, accumulator_Z
+
+        r = acc.r
+        n = xi00.shape[0]
+        G = np.stack([np.vstack([Bq, (acc.u[t][:, None] * acc.Lw) @ Bq]) for t in range(T)])
+        F = accumulator_F(np.asarray(F, dtype=np.float64), acc.Lw, acc.u, acc.c)
+        Z = accumulator_Z(np.asarray(Z, dtype=np.float64), r)
+        rd = np.hstack([rd, np.tile(acc.sd ** 2, (T, 1))])
+        ax = np.hstack([ax, np.zeros((T, r))])
+        yobs = np.hstack([yobs, acc.ypseudo])
+        P = np.zeros((n + r, n + r))
+        P[:n, :n] = P00
+        return kalman_loglik_seq(yobs, ax, F, G, vq, Z, rd, np.concatenate([xi00, np.zeros(r)]), P)
+    return kalman_loglik_seq(yobs, ax, F, Bq, vq, Z, rd, xi00, P00)
 
 
 def accumulators_from_stan_data(stan_data: dict):

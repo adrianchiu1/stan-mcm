@@ -459,6 +459,72 @@ def kalman_loglik(
     return float(ll)
 
 
+def kalman_loglik_seq(
+    yobs: np.ndarray,
+    ax: np.ndarray,
+    F: np.ndarray,
+    G: np.ndarray,
+    vq: np.ndarray,
+    Z: np.ndarray,
+    rd: np.ndarray,
+    xi00: np.ndarray,
+    P00: np.ndarray,
+) -> float:
+    """Issue #25: the sequential (univariate) filter's log-likelihood --
+    the mirror of ``stan/functions/kalman_loglik_seq.stan``, same
+    operations in the same order. The model is :func:`kalman_loglik`'s
+    with ``Q_t = G_t diag(vq_t) G_t'`` and a diagonal ``R_t = diag(rd_t)``;
+    ``ax`` (T, m) holds the known means ``A' x_t``. ``F`` is (n, n) or
+    (T, n, n), ``G`` (n, s) or (T, n, s), ``vq`` (s,) or (T, s); ``yobs``
+    and ``rd`` are (T, m), NaN in ``yobs`` marking a missing cell."""
+    yobs = np.asarray(yobs, dtype=np.float64)
+    T, m = yobs.shape
+    n = int(np.asarray(xi00).shape[0])
+    F = _as_F_path(F, T)
+    G = np.asarray(G, dtype=np.float64)
+    G = np.broadcast_to(G, (T,) + G.shape) if G.ndim == 2 else G
+    vq = np.asarray(vq, dtype=np.float64)
+    vq = np.broadcast_to(vq, (T, vq.shape[0])) if vq.ndim == 1 else vq
+    ax = np.asarray(ax, dtype=np.float64)
+    rd = np.asarray(rd, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    xi = np.array(xi00, dtype=np.float64)
+    P = np.array(P00, dtype=np.float64)
+    ll = 0.0
+    s = vq.shape[1]
+    for t in range(T):
+        xi = F[t] @ xi
+        P = F[t] @ P @ F[t].T
+        P = 0.5 * (P + P.T)  # Stan's quad_form_sym
+        for k in range(s):
+            g = G[t][:, k]
+            for a in range(n):
+                if g[a] != 0.0:
+                    ga = g[a] * vq[t, k]
+                    for b in range(a, n):
+                        if g[b] != 0.0:
+                            e = ga * g[b]
+                            P[a, b] += e
+                            if b != a:
+                                P[b, a] += e
+        for j in range(m):
+            if np.isnan(yobs[t, j]):
+                continue
+            z = Z[j]
+            Ph = P @ z
+            f = z @ Ph + rd[t, j]
+            v = yobs[t, j] - ax[t, j] - z @ xi
+            if not f > 0.0:
+                raise ValueError(f"kalman_loglik_seq: prediction variance f = {f!r} at t = {t + 1}, row {j + 1}.")
+            K = Ph / f
+            ll += -0.5 * (LOG_2PI + np.log(f) + v * v / f)
+            xi = xi + K * v
+            P = P - np.outer(K, Ph)
+            iu = np.triu_indices(n, 1)
+            P[(iu[1], iu[0])] = P[iu]  # the upper triangle, mirrored (Stan's fma loop)
+    return float(ll)
+
+
 def lw_kalman_loglik(params: dict, y: np.ndarray, pi: np.ndarray, r: np.ndarray,
                      xi00: np.ndarray | None = None, P00: np.ndarray | None = None,
                      c: float = 1.0) -> float:

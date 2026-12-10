@@ -42,6 +42,13 @@
 // through R_t, a state shock's through Q_t (the S6 KF generalization).
 {% endif %}
 //
+{% if seq %}
+// Sequential filter (issue #25, filter: sequential): R is diagonal, so the
+// observed rows are processed one at a time (stan/functions/
+// kalman_loglik_seq.stan); Q enters as its shock loadings G and per-shock
+// variances vq, and R as its diagonal rd. Same likelihood as the joint core.
+//
+{% endif %}
 // kf_loglik is a transformed parameter (S6 WP3): saved with every draw and
 // read by the automatic fit-time Stan-vs-Python mirror check.
 
@@ -49,6 +56,9 @@ functions {
 {% include "functions/kalman_loglik_tv.stan" %}
 {% if restrictions %}
 {% include "functions/accumulators.stan" %}
+{% endif %}
+{% if seq %}
+{% include "functions/kalman_loglik_seq.stan" %}
 {% endif %}
 {% if sv %}
 {% include "functions/sv_rw_noncentered.stan" %}
@@ -125,6 +135,20 @@ transformed data {
   matrix[{{ n }} + n_acc, {{ n }} + n_acc] P00_aug = rep_matrix(0, {{ n }} + n_acc, {{ n }} + n_acc);
   P00_aug[1:{{ n }}, 1:{{ n }}] = P00;
 {% endif %}
+{% if seq %}
+  matrix[{{ n }}, {{ s }}] Bq = rep_matrix(0, {{ n }}, {{ s }});   // shock loadings: Q = Bq diag(vq) Bq'
+{% for i, j, e in Bq_entries %}
+  Bq[{{ i }}, {{ j }}] = {{ e }};
+{% endfor %}
+{% if restrictions %}
+  array[T] matrix[{{ n }} + n_acc, {{ s }}] G_seq = accumulator_G(Bq, acc_load, acc_u);
+{% if F.numeric %}
+  array[T] matrix[{{ n }} + n_acc, {{ n }} + n_acc] F_seq = accumulator_F(F, acc_load, acc_u, acc_c);
+{% endif %}
+{% else %}
+  array[T] matrix[{{ n }}, {{ s }}] G_seq = rep_array(Bq, T);
+{% endif %}
+{% endif %}
 }
 
 parameters {
@@ -175,7 +199,26 @@ transformed parameters {
 {% endfor %}
   }
 {% endif %}
+{% if seq %}
 {% if sv_state %}
+  matrix[T, {{ s }}] vq;   // per-shock state variances, period by period
+  for (t in 1:T) {
+{% for k, e in vq_entries %}
+    vq[t, {{ k }}] = {{ e }};
+{% endfor %}
+  }
+{% elif s > 0 %}
+  vector[{{ s }}] vq = [{{ vq_entries | map(attribute=1) | join(', ') }}]';   // per-shock state variances
+{% else %}
+  vector[0] vq = rep_vector(0, 0);
+{% endif %}
+  matrix[T, {{ m }}] rd = rep_matrix(0, T, {{ m }});   // diagonal of R_t
+  for (t in 1:T) {
+{% for i, k, e in R_entries %}
+    rd[t, {{ i }}] = {{ e }};
+{% endfor %}
+  }
+{% elif sv_state %}
   array[T] matrix[{{ n }}, {{ n }}] Qt;   // Q_t = sum_s var_s(t) b_s b_s'
   for (t in 1:T) {
     Qt[t] = rep_matrix(0, {{ n }}, {{ n }});
@@ -195,7 +238,8 @@ transformed parameters {
 {% endif %}
 {% endfor %}
 {% endif %}
-{% if sv_meas %}
+{% if seq %}
+{% elif sv_meas %}
   array[T] matrix[{{ m }}, {{ m }}] Rt;   // R_t = sum_s var_s(t) m_s m_s'
   for (t in 1:T) {
     Rt[t] = rep_matrix(0, {{ m }}, {{ m }});
@@ -217,7 +261,14 @@ transformed parameters {
 {% endif %}
   // The Kalman-filter marginal log-likelihood (the shared filter; states
   // marginalized, Rao-Blackwellized likelihood).
-{% if restrictions %}
+{% if seq and restrictions %}
+  real kf_loglik = kalman_loglik_seq(
+      yobs_aug, append_col(x * A, rep_matrix(0, T, n_acc)),
+      {% if F.numeric %}F_seq{% else %}accumulator_F(F, acc_load, acc_u, acc_c){% endif %}, G_seq, vq,
+      accumulator_Z(Z, n_acc), append_col(rd, rep_matrix(square(acc_sd)', T)), xi00_aug, P00_aug);
+{% elif seq %}
+  real kf_loglik = kalman_loglik_seq(yobs, x * A, F, G_seq, vq, Z, rd, xi00, P00);
+{% elif restrictions %}
   real kf_loglik = kalman_loglik(
       yobs_aug, x, accumulator_F(F, acc_load, acc_u, acc_c),
       accumulator_Q({% if sv_state %}Qt{% else %}Q{% endif %}, acc_load, acc_u),

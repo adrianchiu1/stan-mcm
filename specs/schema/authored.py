@@ -40,6 +40,12 @@ exogenous series whose cells may be EMPTY in the pre-sample rows (the
 them through as NaN and the compile step (``CompiledModel.series_arrays``)
 rejects an empty estimation-row cell, and an empty pre-sample cell that a
 lag, ``mean()``, ``presample`` or ``mean_diff`` reference reads.
+Filter (issue #25): ``filter: sequential`` processes the observed rows of
+each period one at a time (the univariate Kalman filter) instead of the
+shared joint core; it needs a diagonal measurement covariance (each
+measurement shock loads on one observable) and loadings that do not depend
+on the data. The likelihood is the same; the default ``joint`` is not
+serialized, so existing specs and programs are unchanged.
 Restrictions (issue #17): ``restrictions`` declares linear restrictions
 on the states carried as pseudo-observations -- ``window_mean``: the mean
 over a date window of a linear combination of state slots, observed as
@@ -530,6 +536,11 @@ class AuthoredOptions(BaseModel):
     #: pre-sample rows (the rows before the first estimation row) only; the
     #: compile step rejects an empty cell the model actually reads.
     presample_missing: list[str] = Field(default_factory=list)
+    #: Issue #25: the Kalman filter the program uses. ``joint`` (default):
+    #: the shared core (one Cholesky-based update per period). ``sequential``:
+    #: the observed rows one at a time (univariate filter); needs a diagonal
+    #: R and loadings Z that do not vary with the data. Same likelihood.
+    filter: Literal["joint", "sequential"] = "joint"
 
     _structure: ModelStructure | None = PrivateAttr(default=None)
 
@@ -543,6 +554,8 @@ class AuthoredOptions(BaseModel):
             for key in ("restrictions", "auxiliary", "presample_missing"):
                 if not out.get(key):
                     out.pop(key, None)
+            if out.get("filter") == "joint":  # issue #25: the default is not serialized
+                out.pop("filter", None)
         return out
 
     @field_validator("name")

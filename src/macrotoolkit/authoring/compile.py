@@ -236,6 +236,25 @@ class CompiledModel:
             return self.structure.shock_scale_param[shock]
         return f"square({self.structure.shock_scale_param[shock]})"
 
+    def check_sequential_filter(self) -> None:
+        """Issue #25: ``filter: sequential`` needs a diagonal R (no
+        measurement shock loads on two observables) and a constant Z (no
+        data-dependent loadings). Raises otherwise."""
+        off = sorted((i, k) for (i, k) in self.r_terms if i != k)
+        if off:
+            names = self.meta.obs_names
+            pairs = ", ".join(f"({names[i]}, {names[k]})" for i, k in off)
+            raise ValueError(
+                f"authored model {self.name!r}: filter: sequential needs a diagonal measurement covariance; "
+                f"R has off-diagonal terms at {pairs} (a measurement shock loads on more than one observable). "
+                f"Use filter: joint."
+            )
+        if self.structure.has_data_loadings:
+            raise ValueError(
+                f"authored model {self.name!r}: filter: sequential needs loadings Z that do not depend on the data; "
+                f"this model multiplies a state by a data series (Z_t). Use filter: joint."
+            )
+
     # --- numeric matrices ---------------------------------------------
     def _dense(self, entries: Mapping[tuple[int, int], Expr], shape: tuple[int, int], params: Mapping[str, float]) -> np.ndarray:
         M = np.zeros(shape)
@@ -974,6 +993,8 @@ def compile_model(options: AuthoredOptions | Mapping[str, Any]) -> CompiledModel
         canonical_id=key,
         r_terms=_r_terms(structure),
     )
+    if options.filter == "sequential":  # issue #25: refuse early, not at render
+        compiled.check_sequential_filter()
     _CACHE[key] = compiled
     return compiled
 

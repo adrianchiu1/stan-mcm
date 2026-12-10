@@ -182,6 +182,12 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
         )
     q_entries = [(i + 1, j + 1, _q_entry_text(compiled, terms)) for (i, j), terms in sorted(compiled.q_terms.items())]
     r_entries = [(i + 1, k + 1, _r_entry_text(compiled, terms)) for (i, k), terms in sorted(compiled.r_terms.items())]
+    seq = compiled.options.filter == "sequential"  # issue #25
+    if seq:
+        compiled.check_sequential_filter()
+    B = meta.loading_matrix()
+    bq_entries = [(i + 1, k + 1, _fmt_num(float(B[i, k]))) for i in range(n) for k in range(B.shape[1]) if B[i, k] != 0.0]
+    vq_entries = [(k + 1, _var_text(compiled, sh)) for k, sh in enumerate(meta.state_shocks)]
 
     return {
         "name": compiled.name,
@@ -206,6 +212,10 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
         "sv_blocks": sv_blocks,
         "no_state_shocks": not meta.state_shocks,
         "restrictions": list(compiled.restriction_names),
+        "seq": seq,
+        "s": len(meta.state_shocks),
+        "Bq_entries": bq_entries if seq else [],
+        "vq_entries": vq_entries if seq else [],
     }
 
 
