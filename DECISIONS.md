@@ -13,8 +13,10 @@ Newest first.
   equals the Python mirror at 50 prior draws (max 1.46e-11); imposing the
   tie rho2 = 1 - rho1 moves the density at every point (the weights are
   free); a 2 x 300/300 fit passes the mirror check. No recovery or numerics
-  review: no filter, template or compiler code changed, and the parameters
-  enter through the A matrix the S8 gates already recover. The dependent
+  review: no filter, template or compiler code changed; the parameters
+  enter through the authored A matrix, whose path the mirror gate checks.
+  Recovery of the V3a parameters as a whole is part of #23's full-fit
+  comparison. The dependent
   bound rho1 + rho2 < 1 is #22.
 
 - **2026-12-10 — #18 landed: temporal-aggregate ties (issue #18; fourth
