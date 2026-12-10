@@ -3,6 +3,24 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #18 landed: temporal-aggregate ties (issue #18; fourth
+  HLW-SV-V3a capability).** Authored `period_mean` restrictions with
+  constant or data-built targets (`target: {mean_of, minus}`) and the
+  `auxiliary` series list (in `required_mapping` and `missing_allowed`,
+  dropped from serialization when empty). Carried by #17's accumulators; no
+  Stan change. Measurements: joint-Gaussian oracle (extended to several
+  observations per accumulator) -- loglik relative <= 2.3e-13, smoothed mean
+  <= 4e-10 sd, variance <= 6.1e-12 (ties alone; ties with the window anchor
+  on masked data with an F_t path); authored program mirror 5.7e-13 at 50
+  prior draws, with the ties biting at every point; a fit passing the
+  mirror check and the HD identity; the loader reading an auxiliary series
+  with empty cells. **Recovery (pre-registered below): PASS** -- pooled
+  coverage 0.883 (s_y 0.95, s_eta 0.90, s_zeta 0.80), 0 divergences, bias
+  |t| max 1.16 (s_eta), 315 s. The run started before the review fixes;
+  they do not change the design path (the placeholder became explicit).
+  **Identity**: the authored hash pins hold (an empty `auxiliary` is not
+  serialized); no shared Stan or filter file changed.
+
 - **2026-12-10 — #18 numerics review, disposition.** No must-fix. The
   reviewer confirmed the layout equals V3a's B_t = cB_t B_{t-1} + uB_t y*_t
   (reset in Q1, weight 1/4, observed at Q4, carried and unobserved between
