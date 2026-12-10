@@ -3,6 +3,20 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #19 (check): V3a's Phillips curve needs no new code.**
+  The authored grammar already writes p_t = k + rho1 p_{t-1} + rho2
+  mean(p_{t-2..t-4}) + b (y_{t-1} - y*_{t-1}) + e_pi: free weights (no
+  rho2 = 1 - rho1 tie), a constant, and the gap as data minus a state lag.
+  `tests/test_e19_phillips_curve.py`: the compiled measurement row equals
+  the PC innovation computed from the equation at 20 random parameter points
+  x 5 rows with random states (1e-12); the rendered program's kf_loglik
+  equals the Python mirror at 50 prior draws (max 1.46e-11); imposing the
+  tie rho2 = 1 - rho1 moves the density at every point (the weights are
+  free); a 2 x 300/300 fit passes the mirror check. No recovery or numerics
+  review: no filter, template or compiler code changed, and the parameters
+  enter through the A matrix the S8 gates already recover. The dependent
+  bound rho1 + rho2 < 1 is #22.
+
 - **2026-12-10 — #18 landed: temporal-aggregate ties (issue #18; fourth
   HLW-SV-V3a capability).** Authored `period_mean` restrictions with
   constant or data-built targets (`target: {mean_of, minus}`) and the
