@@ -318,8 +318,11 @@ check, `mtk validate`. Details in README.md's ladder table,
 
 1. **E6 -- time-varying transition paths (Primiceri 2005)**, then the
    rest of the HLW-SV-V3a sequence (issues #17 to #23; see the warnings
-   above). #17 (window-mean restrictions) and #18 (yearly ties with an
-   `auxiliary` series) are built; #19 is next. E7 (missing observations) is built; Chapter 3 example 5 (the
+   above). #17 (window-mean restrictions), #18 (yearly ties with an
+   `auxiliary` series), #20 (filtered output) and #22 (inverse-gamma
+   variances, dependent bounds, fixed-start SV, per-slot initial states)
+   are built; #19 and #21 are checks that needed no code. #23 (V3a end to
+   end) is next. E7 (missing observations) is built; Chapter 3 example 5 (the
    mixed-frequency VAR) can now be written on it.
 2. **The S8 leftovers**: the two large handbook smoke runs
    (`ch2_signs_11var`, `ch3_dfm_uk_panel` -- HANDOFF's S8 section said

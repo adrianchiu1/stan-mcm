@@ -3,6 +3,69 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #22 landed: the prior and SV forms of HLW-SV-V3a
+  (issue #22).**
+  - **Schema:**
+    - `InvGammaPrior`.
+    - `ShockSpec.var`: a shock declared by its variance.
+    - Normal `lower`/`upper` may be a linear expression in other declared
+      parameters, or a list of bounds (the tightest applies).
+    - `SvSpec.h0` (`random` | `fixed`) and `SvSpec.var_h`.
+    - The `log_var` anchor.
+    - `InitialStateSpec.slots`, with `presample` and `mean_diff` means.
+  - **Defaults leave existing models unchanged:** every new field drops out
+    of the serialization at its default, so the 12 handbook hashes and the
+    render pins are unchanged and existing renders are byte-identical.
+  - **Stan:**
+    - Parameters are declared in dependency order (`parameter_order`, a
+      stable topological sort that refuses a cycle).
+    - Dependent bounds are written as nested `fmax`/`fmin`.
+    - A fixed-start SV block has no `h0_raw`, and its walk scale is
+      `sqrt(v_h)`.
+  - **Python:** the prior sampler draws a dependency group by joint
+    rejection. This is exact: the product of normals restricted to the
+    region is the program's density up to the truncation constant, which
+    is left out, as in V3a.
+  - **Validation:**
+    - Authored mirror 5.8e-12.
+    - Prior sampler: KS on the inverse gamma; the jointly truncated a2 mean
+      against quadrature.
+    - The data rules against direct computation.
+    - A fit.
+    - Recovery PASS and SBC PASS (entries below).
+  - **Known limits:**
+    - A prior override cannot change a bound (as before).
+    - `presample` lag k needs lag depth >= k.
+
+- **2026-12-10 — #22 numerics review, disposition.**
+  - **Must-fix (taken, before any verdict):** every simulator read a
+    `var:` shock as an sd. Fixed with `CompiledModel.shock_sd`, plus a
+    regression test that fails on the old code. See the entry on the
+    stopped launch.
+  - **Should-fix, considered:**
+    - (2) The gate model's h_0 = ln 0.5 is not V3a's hI0 = ln 0.25.
+      Kept: the gate model is not V3a, and ln 0.5 is the pre-registered
+      design value. V3a's ln 0.25 is in `examples/v3a/spec.yaml` (#23).
+    - (3) The gate model's third y* slot uses presample lag 2. Kept by
+      design: its lag depth is 2. V3a's PC reaches p[-4], so V3a uses lag 3.
+    - (4) "presample lag 1 = the last pre-sample row?" Settled from rstar's
+      data, not by choice: rstar's `y_m1` is `frame().y` at the quarter
+      before the first estimation quarter (1951Q1, 1476.8699 = x0[0]),
+      which is presample lag 1. Its g0 is 4 x the mean of
+      `y.diff()` over the first 40 estimation quarters, which is
+      `mean_diff(y, 40, 4)`. `examples/v3a/make_data.py` checks both
+      against rstar exactly.
+  - **Passed:**
+    - Existing programs and RNG streams are unchanged.
+    - Joint rejection is exact.
+    - `sv_rw_noncentered` with a fixed start is V3a's h path.
+    - The only dropped density terms are the `~` constants.
+
+- **2026-12-10 — #22 SBC: PASS (pre-registered gate, run once on the fixed
+  simulator).** chi^2 rank-uniformity p-values: a1 0.35, a2 0.53,
+  k 0.17, rho1 0.25, rho2 0.74, b 0.55, v_ys 0.96, v_g 0.74, v_pi 0.78,
+  v_h_e_is 0.32 (floor 0.001). 0 divergences. 100 replications, 3185 s.
+
 - **2026-12-10 — #22 recovery: PASS (pre-registered gate, run once on the
   fixed simulator).** Pooled coverage 0.875 (band [0.80, 0.97]). Per
   parameter: a1 0.75, a2 0.80, k 0.80, rho1 0.95, rho2 1.00, b 0.75,
