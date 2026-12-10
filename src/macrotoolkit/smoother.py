@@ -1124,6 +1124,11 @@ def simulate_smoother_draw(
         if xi_smooth is None:
             xi_smooth = kalman_smoother(ya, x, Fa, Qa, Aa, Za, Ra, xa, Pa, method="dk")["xi_smooth"]
         xi_smooth = np.ascontiguousarray(xi_smooth, dtype=np.float64)
+        if xi_smooth.shape != (yobs.shape[0], n + accumulators.r):
+            raise ValueError(
+                f"simulate_smoother_draw: with accumulators, xi_smooth must be the AUGMENTED smooth of shape "
+                f"{(yobs.shape[0], n + accumulators.r)}; got {xi_smooth.shape}."
+            )
         xi_plus, y_plus = _simulate_plus_path(Fa, Qa, Aa, Za, Ra, x, xa, Pa, rng, zero_noise=zero_noise)
         y_plus = np.where(np.isnan(ya), np.nan, y_plus)
         xi_plus_smooth = kalman_smoother(y_plus, x, Fa, Qa, Aa, Za, Ra, xa, Pa, method="dk")["xi_smooth"]

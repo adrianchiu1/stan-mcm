@@ -230,9 +230,14 @@ class WindowMeanRestriction(BaseModel):
     estimated). ``start``/``end`` are dates (any string pandas parses,
     e.g. ``1985Q1`` or ``1985-01-01``) matched to the estimation rows,
     both inclusive; the window must lie inside the estimation sample.
-    ``of`` maps state-slot keys (``z``, ``g[-1]``) to coefficients."""
+    ``of`` maps state-slot keys (``z``, ``g[-1]``) to coefficients; a lag
+    slot is read as carried, so the mean of ``g[-1]`` over 1992Q1..Q4 is
+    the mean of ``g`` over 1991Q4..1992Q3. The restriction conditions the
+    likelihood and the state draws; the prior predictive is unconditional.
+    Bounds are matched to the estimation rows by period at the data's
+    frequency (a year-quarter end bound covers the whole quarter)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     kind: Literal["window_mean"]
     of: dict[str, float] = Field(min_length=1)
@@ -240,6 +245,23 @@ class WindowMeanRestriction(BaseModel):
     end: str
     value: float
     sd: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> "WindowMeanRestriction":
+        if all(v == 0.0 for v in self.of.values()):
+            raise ValueError("a window_mean restriction's `of` coefficients are all zero (it would observe a constant).")
+        bounds = []
+        for field, text in (("start", self.start), ("end", self.end)):
+            try:
+                import pandas as pd
+
+                bounds.append(pd.Period(text, freq="D") if not re.match(r"^\d{4}Q[1-4]$", text.strip())
+                              else pd.Period(text.strip(), freq="Q").asfreq("D", how="end" if field == "end" else "start"))
+            except Exception:
+                raise ValueError(f"window_mean {field} {text!r} is not a date (use \"1985Q1\" or \"1985-01-01\").") from None
+        if bounds[0] > bounds[1]:
+            raise ValueError(f"window_mean start {self.start!r} is after end {self.end!r}.")
+        return self
 
 
 Restriction = Annotated[Union[WindowMeanRestriction], Field(discriminator="kind")]

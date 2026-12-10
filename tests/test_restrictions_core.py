@@ -253,3 +253,13 @@ def test_dk_draws_converge_to_the_conditional_moments() -> None:
     z_var = np.abs(draws.var(0, ddof=1) - var) / (var * np.sqrt(2.0 / (n_draws - 1)))
     assert z_mean.max() <= 5.0, f"worst mean z {z_mean.max():.2f}"
     assert z_var.max() <= 6.0, f"worst variance z {z_var.max():.2f}"
+
+
+def test_a_structural_xi_smooth_is_refused_with_accumulators() -> None:
+    from macrotoolkit.families.lw_sv import LW_STATE_META
+
+    F, Q, A, Z, R = _system(0)
+    xs = kalman_smoother(_YOBS, _X, F, Q, A, Z, R, _XI00, _P00)["xi_smooth"]
+    with pytest.raises(ValueError, match="AUGMENTED smooth"):
+        simulate_smoother_draw(_YOBS, _X, F, Q, A, Z, R, _XI00, _P00, np.random.default_rng(0), xi_smooth=xs,
+                               meta=LW_STATE_META, accumulators=_window_mean(0.3, 0.05))

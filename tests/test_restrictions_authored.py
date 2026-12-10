@@ -208,3 +208,30 @@ def test_recovery_gate_with_a_restriction(tmp_path: Path) -> None:
     write_coverage_csv(tmp_path / "coverage.csv", design, res)
     print(f"#17 recovery: {verdict} {metrics} {reasons}")
     assert verdict == "PASS", reasons
+
+
+def test_window_placement_is_by_period_for_any_date_stamp() -> None:
+    """Review M1: period-start and period-end date stamps, and a
+    year-quarter or ISO end bound, place the same 40-quarter window."""
+    df = _data()
+    ends = df.assign(date=pd.period_range(START, periods=len(df), freq="Q").to_timestamp(how="end").normalize())
+    ref = drift_trend().compiled().accumulators(df)
+    for frame, end in ((ends, WINDOW[1]), (df, "2004-12-31"), (ends, "2004-12-31")):
+        model = drift_trend(restrictions={"d_anchor": au.window_mean("d", start=WINDOW[0], end=end, value=0.5, sd=0.01)})
+        acc = model.compiled().accumulators(frame)
+        np.testing.assert_array_equal(acc.u, ref.u)
+        np.testing.assert_array_equal(acc.c, ref.c)
+        np.testing.assert_array_equal(np.isnan(acc.ypseudo), np.isnan(ref.ypseudo))
+
+
+def test_restriction_values_and_dates_are_validated_at_parse_time() -> None:
+    for kw in ({"value": float("nan")}, {"value": float("inf")}, {"sd": float("inf")}):
+        args = {"start": "1995Q1", "end": "1996Q4", "value": 0.0, "sd": 0.1, **kw}
+        with pytest.raises(ValueError):
+            drift_trend(restrictions={"r": au.window_mean("d", **args)})
+    with pytest.raises(ValueError, match="is after end"):
+        drift_trend(restrictions={"r": au.window_mean("d", start="1997Q1", end="1996Q4", value=0.0, sd=0.1)})
+    with pytest.raises(ValueError, match="is not a date"):
+        drift_trend(restrictions={"r": au.window_mean("d", start="soon", end="1996Q4", value=0.0, sd=0.1)})
+    with pytest.raises(ValueError, match="all zero"):
+        drift_trend(restrictions={"r": au.window_mean({"d": 0.0}, start="1995Q1", end="1996Q4", value=0.0, sd=0.1)})

@@ -3,6 +3,28 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #17 numerics review, disposition.** The backward
+  smoother matches Durbin-Koopman 2012 sec. 4.4.4/4.5.3 with the sec. 4.10
+  row selection (the reviewer's own joint-Gaussian oracle: 1.3e-13); the
+  augmentation algebra and the Stan/Python parity hold; outputs never mix
+  augmented and structural dimensions; the design's simulated
+  pseudo-observation is the augmented likelihood's generative model.
+  **Must-fix, fixed (M1)**: a window's end bound was parsed as the START
+  of its quarter, so period-END date stamps (or monthly data) silently
+  dropped the last quarter and re-weighted the window by 1/(n-1). Bounds
+  are now parsed as `data.sample` is (`_parse_sample_bound`) and compared
+  as periods at the data's inferred frequency; tests cover quarter-end
+  stamps and an ISO end bound. (The pre-registered recovery run started
+  before the fix; its dates are period-start, which the bug did not touch.)
+  Should-fix, taken: NaN/inf `value`/`sd`/`of` and an all-zero `of` are
+  rejected at parse time (a NaN value would have been skipped by the E7
+  filter, silently dropping the restriction); start/end parse and order are
+  validated at parse time; `simulate_smoother_draw` refuses an
+  `xi_smooth` that is not the augmented smooth (with n = 1 a structural
+  one would have broadcast silently). Notes adopted as docs: a lag slot is
+  read as carried (the mean of g[-1] over a window is g's mean one period
+  earlier); the prior predictive is unconditional on restrictions.
+
 - **2026-12-10 — #17 recovery pre-registration (before any run).** Model:
   `tests/test_restrictions_authored.py::drift_trend` -- y = tau + e_y,
   tau = tau[-1] + d[-1] + eta, d = d[-1] + zeta, half-normal scales

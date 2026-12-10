@@ -469,7 +469,11 @@ class CompiledModel:
 
         from macrotoolkit.accumulators import Accumulators
 
+        from macrotoolkit.data import _parse_sample_bound
+
         dates = pd.DatetimeIndex(dates)
+        freq = _period_freq(dates)
+        periods = dates.to_period(freq)
         T, n, r = len(dates), self.meta.n_state, len(self.options.restrictions)
         Lw = np.zeros((r, n))
         u = np.zeros((T, r))
@@ -480,12 +484,17 @@ class CompiledModel:
         for i, (name, res) in enumerate(self.options.restrictions.items()):
             for key, coef in res.of.items():
                 Lw[i, slots[parse_slot_key(key)]] += float(coef)
-            start, end = pd.Timestamp(res.start), pd.Timestamp(res.end)
-            inside = np.flatnonzero((dates >= start) & (dates <= end))
-            if inside.size == 0 or start < dates[0] or end > dates[-1]:
+            # Bounds are parsed as the data loader parses data.sample (a
+            # year-quarter's END bound is its last instant), then compared as
+            # PERIODS at the data's own frequency, so period-start and
+            # period-end date stamps place the same window (review M1).
+            start_p = _parse_sample_bound(res.start, f"restrictions[{name!r}].start").to_period(freq)
+            end_p = _parse_sample_bound(res.end, f"restrictions[{name!r}].end", end=True).to_period(freq)
+            inside = np.flatnonzero((periods >= start_p) & (periods <= end_p))
+            if inside.size == 0 or start_p < periods[0] or end_p > periods[-1]:
                 raise ValueError(
                     f"restriction {name!r}: the window {res.start}..{res.end} must lie inside the estimation sample "
-                    f"{dates[0].date()}..{dates[-1].date()} and cover at least one period."
+                    f"{periods[0]}..{periods[-1]} and cover at least one period."
                 )
             a, b = int(inside[0]), int(inside[-1])
             u[a : b + 1, i] = 1.0 / float(b - a + 1)
@@ -616,6 +625,24 @@ class CompiledModel:
     # --- symbolic inspection helpers (used by the Stan emitter) --------
     def numeric_matrices(self) -> dict[str, bool]:
         return {k: self.structure.matrix_is_numeric(k) for k in ("F", "A", "Z", "M")}
+
+
+def _period_freq(dates) -> str:
+    """The period frequency (``Q``, ``M``, ``Y``, ``W``, ``D``) of evenly
+    spaced estimation dates, period-start or period-end stamped alike."""
+    import pandas as pd
+
+    inferred = pd.infer_freq(dates) if len(dates) >= 3 else None
+    if inferred is None:
+        raise ValueError(
+            "authored restrictions place their windows by period: the estimation dates must be evenly spaced "
+            "(pandas could not infer their frequency)."
+        )
+    head = inferred.split("-")[0].upper().rstrip("S").lstrip("B")
+    for code, out in (("Q", "Q"), ("M", "M"), ("A", "Y"), ("Y", "Y"), ("W", "W"), ("D", "D")):
+        if head.startswith(code):
+            return out
+    raise ValueError(f"authored restrictions: unsupported data frequency {inferred!r}.")
 
 
 def canonical_model_id(options: AuthoredOptions) -> str:
