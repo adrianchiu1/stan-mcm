@@ -308,6 +308,11 @@ def impulse_response(
                 f"impulse_response: {shock!r} moves only time-varying coefficients (its response from rest is identically "
                 f"zero -- a coefficient deviation multiplies a zero regressor path); the IRF module omits it."
             )
+    if np.ndim(F) != 2:
+        raise ValueError(
+            "impulse_response: a time-varying transition F_t (E6) has no single impulse response; "
+            "the IRF needs a constant F (or a reference date to hold F at, not yet built)."
+        )
     impulse = np.zeros(horizon)
     impulse[0] = size
     meas = np.zeros((horizon, meta.n_obs))

@@ -87,13 +87,21 @@ def propagate_state_shock(F: np.ndarray, b: np.ndarray, eps: np.ndarray) -> np.n
     (``meta.injection_vector(shock)``). Returns ``(len(eps), n)``.
     (Moved verbatim from ``results_lw._propagate_shock_through_F`` --
     identical float operations.)
+
+    E6 (issue #16): ``F`` may be a ``(len(eps), n, n)`` path, ``F[t]``
+    mapping ``xi[t-1]`` to ``xi[t]``; the components then still sum to the
+    drawn path (the recursion is linear period by period). The constant
+    case is the pre-E6 product.
     """
     T = len(eps)
     n = b.shape[0]
+    if F.ndim == 3 and F.shape[0] != T:
+        raise ValueError(f"propagate_state_shock: the F path has {F.shape[0]} periods but eps has {T}.")
     xi = np.zeros((T, n))
     prev = np.zeros(n)
     for t in range(T):
-        cur = F @ prev + b * eps[t]
+        F_t = F if F.ndim == 2 else F[t]
+        cur = F_t @ prev + b * eps[t]
         xi[t] = cur
         prev = cur
     return xi

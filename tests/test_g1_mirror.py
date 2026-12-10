@@ -395,3 +395,84 @@ def test_g1_masked_paths_python_matches_stan() -> None:
                          lambda _p, _d, i=i: python_kf_loglik_masktvzqr(_p, miss, z_scales[i], q_paths[i], h_paths[i], _d),
                          lambda _p, _d, i=i: float(stan_masktvzqr[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
     print(f"E7 G1 max |Stan - Python|: mask {max(d1):.2e} mask+tvZQR {max(d2):.2e}")
+
+
+# ---------------------------------------------------------------------------
+# E6 (time-varying transition F_t, issue #16)
+# ---------------------------------------------------------------------------
+
+_PRE_FT_PATHS = _PIN_PATHS + ("loglik_mask", "loglik_masktvzqr")
+
+
+def test_constant_F_reproduces_pre_ft_fixture_exactly() -> None:
+    """The E6 REGRESSION PIN: with a constant F (every pre-E6 call site,
+    now T copies through the delegating overload / ``_as_F_path``) the
+    filter must reproduce the log-likelihoods captured BEFORE the E6 edit
+    (tests/fixtures/g1/pre_ft_loglik.csv, scripts/capture_g1_pin.py, its
+    own commit) on all NINE G1 paths -- the seven complete-data paths and
+    the two E7 masked paths -- Stan AND Python, difference EXACTLY 0.0."""
+    import csv
+    from pathlib import Path
+
+    import g1_harness as G
+
+    points = generate_parameter_points(N_PARAM_POINTS, seed=PARAM_SEED)
+    T = SYNTHETIC_DATA.T - 4
+    miss = generate_mask(T)
+    stan = stan_kf_loglik_batch(points, SYNTHETIC_DATA, miss=miss, with_mask=True)
+    h, sv, q = G.generate_h_paths(points, T), G.generate_sv_inputs(points, T), G.generate_q_paths(points, T)
+    qsv, zs = G.generate_q_sv_inputs(points, T), G.generate_z_scales(points, T)
+    rows = list(csv.DictReader((Path(__file__).parent / G.PRE_FT_FIXTURE).open()))
+    assert len(rows) == N_PARAM_POINTS
+    for i, (p, row) in enumerate(zip(points, rows)):
+        assert int(row["point"]) == i
+        py = (
+            G.python_kf_loglik(p, SYNTHETIC_DATA),
+            G.python_kf_loglik_tv(p, h[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_sv(p, sv, i, SYNTHETIC_DATA),
+            G.python_kf_loglik_tvq(p, q[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_svq(p, qsv, i, SYNTHETIC_DATA),
+            G.python_kf_loglik_tvz(p, zs[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_tvzqr(p, zs[i], q[i], h[i], SYNTHETIC_DATA),
+            G.python_kf_loglik_mask(p, miss, SYNTHETIC_DATA),
+            G.python_kf_loglik_masktvzqr(p, miss, zs[i], q[i], h[i], SYNTHETIC_DATA),
+        )
+        for k, key in enumerate(_PRE_FT_PATHS):
+            assert float(stan[k][i]) == float(row[key]), (
+                f"E6 Stan pin failed at point {i}, path {key}: got {float(stan[k][i])!r}, pre-E6 {row[key]}")
+            assert float(py[k]) == float(row["py_" + key]), (
+                f"E6 Python pin failed at point {i}, path {key}: got {float(py[k])!r}, pre-E6 {row['py_' + key]}")
+
+
+def test_g1_time_varying_F_paths_python_matches_stan() -> None:
+    """G1 on an F_t path (E6): F_t alone (constant Q, Z, R -- a delegating
+    overload), and F_t with Z_t, Q_t and R_t through the full core on the
+    complete and on the masked data, Stan vs Python at all 50 points to
+    G1's 1e-8. The F_t path must bite."""
+    import g1_harness as G
+
+    points = generate_parameter_points(N_PARAM_POINTS, seed=PARAM_SEED)
+    T = SYNTHETIC_DATA.T - 4
+    miss = generate_mask(T)
+    h, q, zs, fs = generate_h_paths(points, T), generate_q_paths(points, T), generate_z_scales(points, T), \
+        G.generate_f_scales(points, T)
+    out = stan_kf_loglik_batch(points, SYNTHETIC_DATA, h_paths=h, q_paths=q, z_scales=zs, miss=miss,
+                               with_mask=True, f_scales=fs, with_ft=True)
+    stan_ll, stan_tvzqr, stan_masktvzqr = out[0], out[6], out[8]
+    stan_tvf, stan_tvfzqr, stan_masktvfzqr = out[9], out[10], out[11]
+    for a in (stan_tvf, stan_tvfzqr, stan_masktvfzqr):
+        assert np.all(np.isfinite(a))
+    # the F_t path must bite (a wiring bug passing the constant F would pass trivially)
+    assert np.min(np.abs(stan_ll - stan_tvf)) > 1e-3
+    assert np.min(np.abs(stan_tvzqr - stan_tvfzqr)) > 1e-3
+    assert np.min(np.abs(stan_masktvzqr - stan_masktvfzqr)) > 1e-3
+    d1 = [compare_loglik(p, SYNTHETIC_DATA, lambda _p, _d, i=i: G.python_kf_loglik_tvf(_p, fs[i], _d),
+                         lambda _p, _d, i=i: float(stan_tvf[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    d2 = [compare_loglik(p, SYNTHETIC_DATA,
+                         lambda _p, _d, i=i: G.python_kf_loglik_tvfzqr(_p, fs[i], zs[i], q[i], h[i], _d),
+                         lambda _p, _d, i=i: float(stan_tvfzqr[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    d3 = [compare_loglik(p, SYNTHETIC_DATA,
+                         lambda _p, _d, i=i: G.python_kf_loglik_tvfzqr(_p, fs[i], zs[i], q[i], h[i], _d, miss=miss),
+                         lambda _p, _d, i=i: float(stan_masktvfzqr[i]), tol=LOGLIK_TOL) for i, p in enumerate(points)]
+    print(f"E6 G1 max |Stan - Python|: tvF {max(d1):.2e} tvFZQR {max(d2):.2e} mask+tvFZQR {max(d3):.2e}")
+    print(f"E6 F_t bite: min |ll - ll_tvF| {np.min(np.abs(stan_ll - stan_tvf)):.3f}")

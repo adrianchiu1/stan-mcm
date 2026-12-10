@@ -146,7 +146,7 @@ matrix lw_R(real sigma_is, real sigma_pc) {
 // Model (Hamilton/HLW notation, mirrored exactly by
 // macrotoolkit.smoother._kf_core -- gate G1 holds the two to <1e-8):
 //
-//   xi_t   = F xi_{t-1} + w_t,          w_t ~ N(0, Q_t)     (state, dim n)
+//   xi_t   = F_t xi_{t-1} + w_t,        w_t ~ N(0, Q_t)     (state, dim n)
 //   yobs_t = A' x_t + Z_t xi_t + e_t,   e_t ~ N(0, R_t)     (obs m, exog k)
 //
 // Initial state: explicit (xi00 = xi_{0|0}, P00 = P_{0|0}) -- spec §2.2
@@ -179,7 +179,8 @@ matrix lw_R(real sigma_is, real sigma_pc) {
  *             entry marks a MISSING observation (E7): that row is left out
  *             of period t's update
  * @param x    T x k exogenous regressors entering the measurement equation
- * @param F    n x n state transition
+ * @param F    array of T n x n state transitions (F[t] maps xi_{t-1} to
+ *             xi_t; E6)
  * @param Q    array of T n x n state innovation covariances (Q[t] used at t)
  * @param A    k x m exogenous loading (measurement mean adds A' x_t)
  * @param Z    array of T m x n state loadings (Z[t] used at t)
@@ -189,11 +190,11 @@ matrix lw_R(real sigma_is, real sigma_pc) {
  * @return total log-likelihood sum_t log p(yobs_t | yobs_{1:t-1})
  */
 real kalman_loglik(matrix yobs, matrix x,
-                   matrix F, array[] matrix Q, matrix A, array[] matrix Z, array[] matrix R,
+                   array[] matrix F, array[] matrix Q, matrix A, array[] matrix Z, array[] matrix R,
                    vector xi00, matrix P00) {
   int T = rows(yobs);
   int m = cols(yobs);
-  int n = rows(F);
+  int n = rows(xi00);
   vector[n] xi_tt = xi00;
   matrix[n, n] P_tt = P00;
   real ll = 0;
@@ -207,10 +208,13 @@ real kalman_loglik(matrix yobs, matrix x,
   if (size(Z) != T) {
     reject("kalman_loglik: size(Z) = ", size(Z), " must equal T = ", T);
   }
+  if (size(F) != T) {
+    reject("kalman_loglik: size(F) = ", size(F), " must equal T = ", T);
+  }
 
   for (t in 1:T) {
-    vector[n] xi_tp = F * xi_tt;
-    matrix[n, n] P_tp = F * P_tt * F' + Q[t];
+    vector[n] xi_tp = F[t] * xi_tt;
+    matrix[n, n] P_tp = F[t] * P_tt * F[t]' + Q[t];
     P_tp = 0.5 * (P_tp + P_tp');
 
     // E7 (missing observations): the rows observed at t are those whose
@@ -250,6 +254,21 @@ real kalman_loglik(matrix yobs, matrix x,
     }
   }
   return ll;
+}
+
+// ---------------------------------------------------------------------------
+// Constant-F overload (E6): every pre-E6 call site reaches the core through
+// this signature (directly or through the overloads below), with T copies
+// of F. A wrapper, not a second implementation.
+// ---------------------------------------------------------------------------
+
+/**
+ * Constant F with time-varying Q, Z and R (the pre-E6 core's signature).
+ */
+real kalman_loglik(matrix yobs, matrix x,
+                   matrix F, array[] matrix Q, matrix A, array[] matrix Z, array[] matrix R,
+                   vector xi00, matrix P00) {
+  return kalman_loglik(yobs, x, rep_array(F, rows(yobs)), Q, A, Z, R, xi00, P00);
 }
 
 // ---------------------------------------------------------------------------
@@ -336,6 +355,67 @@ real kalman_loglik(matrix yobs, matrix x,
                    vector xi00, matrix P00) {
   return kalman_loglik(yobs, x, F, Q, A, Z, rep_array(R, rows(yobs)),
                        xi00, P00);
+}
+
+
+// ---------------------------------------------------------------------------
+// Time-varying-F overloads (E6, issue #16: the accumulator states of the
+// window-mean and yearly-tie pseudo-observations reset and load by period)
+// with constant Q, Z and/or R: delegate with T copies. Wrappers, not second
+// implementations.
+// ---------------------------------------------------------------------------
+
+/** Time-varying F; constant Q, Z, R. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, matrix Q, matrix A, matrix Z, matrix R,
+                   vector xi00, matrix P00) {
+  int T = rows(yobs);
+  return kalman_loglik(yobs, x, F, rep_array(Q, T), A, rep_array(Z, T), rep_array(R, T), xi00, P00);
+}
+
+/** Time-varying F and R; constant Q, Z. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, matrix Q, matrix A, matrix Z, array[] matrix R,
+                   vector xi00, matrix P00) {
+  int T = rows(yobs);
+  return kalman_loglik(yobs, x, F, rep_array(Q, T), A, rep_array(Z, T), R, xi00, P00);
+}
+
+/** Time-varying F and Q; constant Z, R. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, array[] matrix Q, matrix A, matrix Z, matrix R,
+                   vector xi00, matrix P00) {
+  int T = rows(yobs);
+  return kalman_loglik(yobs, x, F, Q, A, rep_array(Z, T), rep_array(R, T), xi00, P00);
+}
+
+/** Time-varying F, Q and R; constant Z. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, array[] matrix Q, matrix A, matrix Z, array[] matrix R,
+                   vector xi00, matrix P00) {
+  return kalman_loglik(yobs, x, F, Q, A, rep_array(Z, rows(yobs)), R, xi00, P00);
+}
+
+/** Time-varying F and Z; constant Q, R. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, matrix Q, matrix A, array[] matrix Z, matrix R,
+                   vector xi00, matrix P00) {
+  int T = rows(yobs);
+  return kalman_loglik(yobs, x, F, rep_array(Q, T), A, Z, rep_array(R, T), xi00, P00);
+}
+
+/** Time-varying F, Z and R; constant Q. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, matrix Q, matrix A, array[] matrix Z, array[] matrix R,
+                   vector xi00, matrix P00) {
+  return kalman_loglik(yobs, x, F, rep_array(Q, rows(yobs)), A, Z, R, xi00, P00);
+}
+
+/** Time-varying F, Q and Z; constant R. */
+real kalman_loglik(matrix yobs, matrix x,
+                   array[] matrix F, array[] matrix Q, matrix A, array[] matrix Z, matrix R,
+                   vector xi00, matrix P00) {
+  return kalman_loglik(yobs, x, F, Q, A, Z, rep_array(R, rows(yobs)), xi00, P00);
 }}
 
 data {

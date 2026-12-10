@@ -234,3 +234,22 @@ column exactly from the pre-E7 tree):
 | `spec_sv_full_vintage.yaml` | `cd4a876dd00e` | `db321d689eb4` |
 | `spec.yaml` (no SV) | `5b6e46d54c88` | `adadb91f9f83` |
 | `spec_full_vintage.yaml` (no SV) | `39e70ef8cf85` | `d55ca04fe058` |
+
+## E6: time-varying transition support re-identifies every lw_sv spec again
+
+E6 (issue #16, DECISIONS.md 2026-12-10) let the shared Kalman filter take a
+transition path F_t (the core now takes `array[] matrix F`; the constant-F
+signature is a delegating overload). The inlined filter text changed, so
+every lw_sv spec identifies differently again -- **numerics unchanged**: the
+Stan AND Python log-likelihoods at G1's 50 points on all nine paths (the
+seven complete-data paths and the two E7 masked paths) reproduce the pre-E6
+values EXACTLY (`tests/fixtures/g1/pre_ft_loglik.csv`, captured in its own
+commit before the edit). Identity lineage (computed without sampling; the
+method reproduces the E7 column exactly from the E7 tree):
+
+| Spec | E7 identity | E6 identity |
+|---|---|---|
+| `spec_sv.yaml` | `bc12bd0ab543` | `b98473f225f4` |
+| `spec_sv_full_vintage.yaml` | `db321d689eb4` | `9f33093a6656` |
+| `spec.yaml` (no SV) | `adadb91f9f83` | `0da7a716245b` |
+| `spec_full_vintage.yaml` (no SV) | `d55ca04fe058` | `96a7d9ccd6af` |

@@ -58,8 +58,9 @@ S9 extension (plans/S9-plan.md, E4 -- time-varying coefficients):
   data factor's feedback-map column (declared exactly as a plain data
   term's column is) and ``Zx_j[row, slot]`` the coefficient expression.
   E5 composes ``Zx`` rows as it composes ``Z``/``A``/``M`` rows. A product
-  in a transition equation is a time-varying transition (E6, the next
-  stage) and is rejected. A state shock whose loaded slots can reach no
+  in a transition equation is a time-varying transition: the shared
+  filter takes an F_t path (E6), but the grammar does not build one yet,
+  so it is rejected. A state shock whose loaded slots can reach no
   additively-loaded (``Z0``) slot through ``F``'s pattern moves only
   coefficients (``coefficient_shocks``): it has no additive observable
   bar and no impulse response from rest.
@@ -483,7 +484,8 @@ def compile_structure(
             if isinstance(t, ProductTerm):
                 raise ModelStructureError(
                     f"Equation {text!r}: {t.state.name}'s transition multiplies a state by data ({t.data.name}) -- a "
-                    f"time-varying TRANSITION (a data-dependent F_t) is outside this stage's scope (S10, E6); a "
+                    f"time-varying TRANSITION (a data-dependent F_t): the shared filter takes an F_t path (E6), but the "
+                    f"grammar does not build one from equations yet; a "
                     f"time-varying coefficient (S9, E4) is a state multiplied by data in a MEASUREMENT equation."
                 )
             if isinstance(t, MeanTerm) or t.name in obs_set or t.name in exog_set:

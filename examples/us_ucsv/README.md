@@ -43,6 +43,12 @@ in E7 (issue #15; DECISIONS.md 2026-12-10); `spec.yaml` now identifies as
 `67379ab963e2` (`spec_full_vintage.yaml`: `f80934db9d32`) -- numerics
 unchanged (the pre-E7 pin is exact on all seven G1 paths, Stan and Python).
 
+**E6 identity note.** The shared filter gained a time-varying transition
+path F_t in E6 (issue #16; DECISIONS.md 2026-12-10); `spec.yaml` now
+identifies as `055555a0415e` (`spec_full_vintage.yaml`: `5470045a0e5a`) --
+numerics unchanged (the pre-E6 pin is exact on all nine G1 paths, Stan and
+Python).
+
 ## Run record (2026-09-04, run `f2b48ebc98a4`, 1960Q1–2019Q4, T = 240)
 
 Estimated through the notebook API first (`mtk.fit`), then `mtk run

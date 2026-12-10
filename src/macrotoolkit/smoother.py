@@ -274,6 +274,26 @@ def _as_Z_path(Z: np.ndarray, T: int) -> np.ndarray:
     raise ValueError(f"Z must be (m, n) or (T, m, n); got shape {Z.shape}.")
 
 
+def _as_F_path(F: np.ndarray, T: int) -> np.ndarray:
+    """Normalize a state-transition argument to the (T, n, n) path
+    ``_kf_core`` consumes (E6 F_t generalization, issue #16 -- the exact
+    analogue of :func:`_as_R_path` / :func:`_as_Q_path` /
+    :func:`_as_Z_path`): a single (n, n) matrix (the constant case) is
+    tiled to T copies -- mirroring the Stan side's ``rep_array``
+    overloads -- and a (T, n, n) path passes through with its length
+    validated. ``F[t]`` maps ``xi_{t-1}`` to ``xi_t``."""
+    F = np.asarray(F, dtype=np.float64)
+    if F.ndim == 2:
+        return np.ascontiguousarray(np.broadcast_to(F, (T, F.shape[0], F.shape[1])))
+    if F.ndim == 3:
+        if F.shape[0] != T:
+            raise ValueError(
+                f"Time-varying F has {F.shape[0]} entries but yobs has T={T} rows."
+            )
+        return np.ascontiguousarray(F)
+    raise ValueError(f"F must be (n, n) or (T, n, n); got shape {F.shape}.")
+
+
 def _obs_mean_states(Z: np.ndarray, xi: np.ndarray) -> np.ndarray:
     """``Z_t xi_t`` for every t, (T, m): ``xi @ Z.T`` for a constant Z (the
     pre-S9 arithmetic, unchanged) or the per-period product for a
@@ -311,10 +331,15 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
     is the prediction) -- the Stan core's multi-indexing, in the same
     operation order. With every row observed the original arrays are used
     as before (pinned exactly by tests/fixtures/g1/pre_mask_loglik.csv).
+
+    E6 (time-varying transition, issue #16): ``F`` is the (T, n, n) PATH,
+    ``F[t]`` mapping ``xi_{t-1}`` to ``xi_t``; the constant case arrives as
+    T copies, so ``F[t] P F[t]'`` is the pre-E6 ``F P F'`` bit for bit
+    (pinned by tests/fixtures/g1/pre_ft_loglik.csv, all nine G1 paths).
     """
     T = yobs.shape[0]
     m = yobs.shape[1]
-    n = F.shape[0]
+    n = xi00.shape[0]
 
     xi_pred = np.zeros((T, n))
     P_pred = np.zeros((T, n, n))
@@ -327,8 +352,8 @@ def _kf_core(yobs, x, F, Q, A, Z, R, xi00, P00, want_states):  # pragma: no cove
     obs_idx = np.empty(m, np.int64)
 
     for t in range(T):
-        xi_tp = F @ xi_tt
-        P_tp = F @ P_tt @ F.T + Q[t]
+        xi_tp = F[t] @ xi_tt
+        P_tp = F[t] @ P_tt @ F[t].T + Q[t]
         P_tp = 0.5 * (P_tp + P_tp.T)
 
         # E7 (missing observations): the rows observed at t are those whose
@@ -412,7 +437,9 @@ def kalman_loglik(
     S6 generalization -- for UCSV, Q_t = [exp(h_eta,t)], the trend-shock
     SV), and ``Z`` a single (m, n) matrix or a (T, m, n) path (the S9
     generalization -- an authored model's data-dependent loadings
-    ``Z_t = Z0 + sum_j x_t[j] Zx_j``). lw_sv passes a constant Q: in the
+    ``Z_t = Z0 + sum_j x_t[j] Zx_j``), and ``F`` a single (n, n) matrix
+    or a (T, n, n) path (the E6 generalization, issue #16: ``F[t]`` maps
+    ``xi_{t-1}`` to ``xi_t``). lw_sv passes a constant Q: in the
     marginalized LW form its SV shocks are measurement errors, so time
     variation enters through R_t.
     """
@@ -420,7 +447,7 @@ def kalman_loglik(
     ll, *_ = _kf_core(
         yobs,
         np.ascontiguousarray(x, dtype=np.float64),
-        np.ascontiguousarray(F, dtype=np.float64),
+        _as_F_path(F, yobs.shape[0]),
         _as_Q_path(Q, yobs.shape[0]),
         np.ascontiguousarray(A, dtype=np.float64),
         _as_Z_path(Z, yobs.shape[0]),
@@ -511,6 +538,9 @@ def _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F):  # pragma: no cover -- num
     xi_sm[T - 1] = xi_filt[T - 1]
     P_sm[T - 1] = P_filt[T - 1]
     for t in range(T - 2, -1, -1):
+        # E6: F is the (T, n, n) path; the gain at t uses F[t + 1], the
+        # transition that maps xi_t to xi_{t+1} (constant F: every slice the
+        # same matrix, the pre-E6 arithmetic).
         # J_t = P_{t|t} F' P_{t+1|t}^-1 via the Cholesky factor of the
         # (symmetric PD) predicted covariance -- same numerics doctrine as
         # the filter: factor once, triangular-shaped solves, no raw inverse.
@@ -521,7 +551,7 @@ def _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F):  # pragma: no cover -- num
                 n_zero += 1
         if n_zero == 0:
             L = np.linalg.cholesky(Pp)
-            J = np.linalg.solve(L.T, np.linalg.solve(L, F @ P_filt[t])).T
+            J = np.linalg.solve(L.T, np.linalg.solve(L, F[t + 1] @ P_filt[t])).T
         else:
             # S8 E1: a slot with EXACTLY zero predicted variance (the
             # deterministic unit state carrying drifts: P00 = 0 there, no
@@ -540,7 +570,7 @@ def _rts_smooth(xi_pred, P_pred, xi_filt, P_filt, F):  # pragma: no cover -- num
                 if Pp[i, i] != 0.0:
                     idx[k] = i
                     k += 1
-            FP = F @ P_filt[t]
+            FP = F[t + 1] @ P_filt[t]
             Pp_s = np.empty((m, m))
             FP_s = np.empty((m, n))
             for a in range(m):
@@ -576,11 +606,13 @@ def kalman_smoother(
     'P_smooth' -- the filtered/one-sided and smoothed/two-sided state
     paths G5a compares against the HLW oracle. ``R`` is (m, m) constant or
     a (T, m, m) path, ``Q`` (n, n) constant or a (T, n, n) path, and ``Z``
-    (m, n) constant or a (T, m, n) path, as in :func:`kalman_loglik`."""
+    (m, n) constant or a (T, m, n) path, and ``F`` (n, n) constant or a
+    (T, n, n) path (E6; the RTS gain at t uses ``F[t + 1]``), as in
+    :func:`kalman_loglik`."""
     yobs = np.ascontiguousarray(yobs, dtype=np.float64)
     T = yobs.shape[0]
     x_c = np.ascontiguousarray(x, dtype=np.float64)
-    F_c = np.ascontiguousarray(F, dtype=np.float64)
+    F_c = _as_F_path(F, T)
     A_c = np.ascontiguousarray(A, dtype=np.float64)
     Z_c = _as_Z_path(Z, T)
     tail = [
@@ -677,7 +709,9 @@ def _simulate_plus_path(
     of plans/S4-plan.md's algorithm): ``xi+_0 ~ N(xi00, P00)``,
     ``xi+_t = F @ xi+_{t-1} + w+_t`` (``w+_t ~ N(0, Q_t)``),
     ``y+_t = A'x_t + Z_t @ xi+_t + e+_t`` (``e+_t ~ N(0, R_t)``) for
-    t = 1..T. ``Q`` is a constant (n, n) matrix or a (T, n, n) path (S6);
+    t = 1..T. ``F`` is a constant (n, n) matrix or a (T, n, n) path (E6,
+    ``F[t]`` maps the previous state into period t);
+    ``Q`` is a constant (n, n) matrix or a (T, n, n) path (S6);
     ``Z`` a constant (m, n) matrix or a (T, m, n) path (S9).
     Reuses the real ``x``/``A``/``Z``/``R_path``; only the noise
     draws and the resulting state/obs path are simulated. Returns
@@ -700,7 +734,7 @@ def _simulate_plus_path(
     matching numba style would fight the RNG for no real benefit.
     """
     T = x.shape[0]
-    n = F.shape[0]
+    n = xi00.shape[0]
     m = A.shape[1]
 
     xi_plus = np.zeros((T, n))
@@ -732,7 +766,8 @@ def _simulate_plus_path(
             w_plus = sqrt_Q @ rng.standard_normal(n)
         else:
             w_plus = sqrt_Q_path[t] @ rng.standard_normal(n)
-        xi_t = F @ xi_prev + w_plus
+        F_t = F if F.ndim == 2 else F[t]  # E6: constant F keeps the pre-E6 product
+        xi_t = F_t @ xi_prev + w_plus
         e_plus = np.zeros(m) if zero_noise else sqrt_R_path[t] @ rng.standard_normal(m)
         Z_t = Z if Z.ndim == 2 else Z[t]
         y_plus[t] = A.T @ x[t] + Z_t @ xi_t + e_plus
@@ -769,9 +804,14 @@ def recover_shocks(
     function's boundary note about w_0's lag-copy rows.
     E7: a measurement shock is NaN where its observation is missing (it is
     not identified by the data there); state shocks are unaffected.
+    ``F`` is (n, n) constant or a (T, n, n) path (E6: ``w_t = xi_t -
+    F_t xi_{t-1}``; the constant case keeps the pre-E6 product).
     Returns ``({state_shock: (T,)}, {measurement_shock: (T,)})``."""
     xi_prev = np.vstack([xi00[None, :], xi_draw[:-1]])
-    w = xi_draw - xi_prev @ F.T
+    if F.ndim == 2:
+        w = xi_draw - xi_prev @ F.T
+    else:
+        w = xi_draw - np.einsum("tij,tj->ti", F, xi_prev)
     eps: dict[str, np.ndarray] = {}
     for shock, label, coef, others in meta.recovery_order():
         acc = w[:, meta.slot(*label)]
@@ -959,6 +999,13 @@ def simulate_smoother_draw(
     yobs = np.ascontiguousarray(yobs, dtype=np.float64)
     x = np.ascontiguousarray(x, dtype=np.float64)
     F = np.ascontiguousarray(F, dtype=np.float64)
+    if F.ndim == 3:
+        F = _as_F_path(F, yobs.shape[0])  # validates the path length (E6)
+        if meta is None:
+            raise ValueError(
+                "simulate_smoother_draw: a time-varying F path needs `meta` (the generic shock recovery); "
+                "the legacy lw_sv recovery assumes a constant F."
+            )
     Q = np.ascontiguousarray(Q, dtype=np.float64)
     if Q.ndim == 3:
         Q = _as_Q_path(Q, yobs.shape[0])  # validates the path length

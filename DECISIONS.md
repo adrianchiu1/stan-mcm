@@ -3,6 +3,41 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — E6 landed: a time-varying transition F_t in the shared
+  filter (issue #16; second of the HLW-SV-V3a capabilities).** Why now: the
+  V3a pseudo-observations (#17 the z-anchor window mean, #18 the yearly
+  ties) are accumulator states `A_t = c_t A_{t-1} + u_t * slot` whose
+  reset `c_t` and loading `u_t` change by period, i.e. an F_t. Built by the
+  R_t/Q_t/Z_t playbook: the Stan core takes `array[] matrix F` (`F[t]` maps
+  `xi_{t-1}` to `xi_t`; `n = rows(xi00)`; `size(F) == T` checked), a
+  constant-F overload with the pre-E6 core signature carries every
+  existing call site, and seven tv-F overloads cover the constant Q/Z/R
+  combinations. Python: `_as_F_path`; `_kf_core` uses `F[t]`; the RTS gain
+  at t uses `F[t + 1]`; the DK plus path, `recover_shocks` and
+  `engine.propagate_state_shock` take a path (constant F keeps the pre-E6
+  product). Refused rather than guessed: `impulse_response` with an F path
+  (there is no single IRF), and `simulate_smoother_draw` with an F path but
+  no `meta` (the legacy lw recovery assumes a constant F). The authored
+  grammar still rejects a product in a transition equation (message
+  updated); #17/#18 build F_t from declared pseudo-observations, not from
+  equations. **Pin**: `tests/fixtures/g1/pre_ft_loglik.csv`, captured and
+  committed on its own before the edit, nine G1 paths (seven complete +
+  two E7 masked), Stan and Python: reproduced with difference exactly 0.0.
+  **G1** F_t paths, 50 points: F_t alone 2.2e-11, F_t/Z_t/Q_t/R_t 1.5e-11,
+  the same masked 5.5e-12 (gate 1e-8); every F_t path bites (min |ll -
+  ll_tvF| 0.003). **Oracle** (`tests/test_e6_ft.py`, dense joint Gaussian
+  through the F_t path, complete and masked): loglik relative 8.4e-14,
+  smoothed mean 6.0e-12 sd, smoothed variance 1.6e-12 relative; mutating
+  the RTS gain to `F[t]` fails it by 1.2 sd. DK zero-noise exact to 1e-9;
+  shocks simulated through an F_t path are recovered to 1e-9 and the
+  per-shock components sum to the path. No recovery/SBC rung: E6 adds no
+  parameter and no estimable structure (the ladder's recovery rung lands
+  with #17/#18, which use it). **Identity**: the inlined filter text
+  changed, so every lw_sv and ucsv spec re-identifies once more (toy
+  unchanged); lineage in the example READMEs (lw_sv `spec_sv.yaml`
+  bc12bd0ab543 -> b98473f225f4, etc.; method re-derives the E7 column
+  exactly from the E7 tree).
+
 - **2026-12-10 — E7 numerics review, disposition.** The mandatory
   numerics-reviewer pass over the E7 change set found **no must-fix**: the
   complete-data branch is the pre-E7 arithmetic (bit-identical on all 50 G1

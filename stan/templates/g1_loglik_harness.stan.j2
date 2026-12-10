@@ -53,6 +53,14 @@
 //   time-varying core on the same data with the `miss` cells set to NaN
 //   (the filter's missing-observation convention) -- a sparse pattern with
 //   a period where nothing is observed and periods where only one row is.
+//
+// E6 additions (time-varying transition, issue #16):
+// - `loglik_tvf`: an F_t path -- the g-to-y* loading F[1, 4] = 0.25 is
+//   scaled per period by fscale (data; a random walk around 1), inline
+//   plain Stan; constant Q, Z, R (a delegating overload).
+// - `loglik_tvfzqr` / `loglik_masktvfzqr`: F_t with the S9 Z_t, S6 Q_t and
+//   S3 R_t paths -- the full core signature -- on the complete and on the
+//   masked data.
 
 functions {
 {% include "functions/ssm_matrices_lw.stan" %}
@@ -82,6 +90,7 @@ data {
   matrix[n_points, T] nu_z;         // per-point z SV innovations
   matrix[n_points, T] zscale;       // per-point Z_t scale factors (Z_t path)
   array[T, 2] int<lower=0, upper=1> miss;  // E7: 1 = the cell is missing
+  matrix[n_points, T] fscale;       // E6: per-point F_t scale factors (F_t path)
 }
 
 transformed data {
@@ -103,6 +112,9 @@ generated quantities {
   vector[n_points] loglik_tvzqr;
   vector[n_points] loglik_mask;
   vector[n_points] loglik_masktvzqr;
+  vector[n_points] loglik_tvf;
+  vector[n_points] loglik_tvfzqr;
+  vector[n_points] loglik_masktvfzqr;
   for (i in 1:n_points) {
     matrix[7, 7] Q = lw_Q(params[i, 6], params[i, 7], params[i, 8]);
     matrix[6, 2] A = lw_A(params[i, 1], params[i, 2], params[i, 3],
@@ -162,5 +174,16 @@ generated quantities {
                                    lw_R(params[i, 9], params[i, 10]),
                                    xi00, P00);
     loglik_masktvzqr[i] = kalman_loglik(yobs_m, x, lw_F(), Qt, A, Zt, Rt, xi00, P00);
+    // E6: the F_t path (the g-to-y* loading scaled per period).
+    array[T] matrix[7, 7] Ft;
+    for (t in 1:T) {
+      Ft[t] = lw_F();
+      Ft[t][1, 4] = 0.25 * fscale[i, t];
+    }
+    loglik_tvf[i] = kalman_loglik(yobs, x, Ft, Q, A, Z,
+                                  lw_R(params[i, 9], params[i, 10]),
+                                  xi00, P00);
+    loglik_tvfzqr[i] = kalman_loglik(yobs, x, Ft, Qt, A, Zt, Rt, xi00, P00);
+    loglik_masktvfzqr[i] = kalman_loglik(yobs_m, x, Ft, Qt, A, Zt, Rt, xi00, P00);
   }
 }
