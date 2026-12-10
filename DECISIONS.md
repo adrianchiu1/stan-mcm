@@ -3,6 +3,27 @@
 One dated line per judgment call not fixed by the spec, with rationale.
 Newest first.
 
+- **2026-12-10 — #22 recovery and SBC pre-registration (before any
+  run).** Model: `tests/test_e22_priors_sv.py::gate_model` -- y = y* +
+  a1 (y[-1] - y*[-1]) + a2 (y[-2] - y*[-2]) + e_is; p = k + rho1 p[-1] +
+  rho2 p[-2] + b (y[-1] - y*[-1]) + e_pi; y* = y*[-1] + g[-1]/4 + eta;
+  g = g[-1] + e_g. Priors: a2 ~ N(-0.3, 0.3) on (-1, 1); a1 ~ N(1.2, 0.3)
+  on (a2 - 1, 1 - a2); rho2 ~ N(0.2, 0.2) on (-1, 1); rho1 ~ N(0.5, 0.2)
+  on (-1, fmin(1, 1 - rho2)); b ~ N(0.1, 0.1) on (0, inf); k ~ N(0, 0.5);
+  variances of eta, e_g, e_pi ~ IG(3, 0.5), IG(3, 0.02), IG(3, 1.0)
+  (declared `var:`); e_is with fixed-start SV, h_0 = ln 0.5, walk variance
+  ~ IG(3, 0.045). Fixed design state: xi00 = 2 on g, 0 on the y* slots;
+  P00 = diag(4 on y* slots, 0.49 on g). Ranked/scored quantities: the 10
+  parameters (a1, a2, k, rho1, rho2, b, v_ys, v_g, v_pi, v_h_e_is); h_0 is
+  data, not ranked. **Recovery**: T = 160, 20 datasets, 2 chains x
+  500/500, seed base 20261231, the engine's default band [0.80, 0.97] and
+  floor. **SBC**: T = 100, 100 replications, 2 chains x 500/500 per
+  replication (stock adapt settings of the authored engine), ranks from 99
+  evenly thinned pooled draws, 10 chi^2 bins, p-value floor 0.001 per
+  ranked quantity, total divergences <= 100 (0.1% of 100 x 1,000), seed
+  base 20270101. Run once each, recovery first; verdicts recorded as they
+  come.
+
 - **2026-12-10 — #21 (check): pulse dummies, c = 1 and SV on the IS and
   PC shocks need no new code.** `tests/test_e21_v3a_checks.py` writes
   V3a's structure in the authored grammar: the 2020Q2-Q4 pulse dummies are

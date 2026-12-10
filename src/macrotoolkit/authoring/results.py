@@ -148,6 +148,8 @@ def matrices_for_draw(compiled: CompiledModel, flat: Mapping[str, np.ndarray], i
     h = {s: np.asarray(flat[f"h_{s}"][i], dtype=np.float64) for s in compiled.sv_shocks}
     F, Q, A, Z, R = compiled.build_F(params), compiled.build_Q(params, h or None, T), compiled.build_A(params), compiled.build_Z(params), compiled.build_R(params, h or None, T)
     extras: dict[str, Any] = dict(params)
+    for s in compiled.sv_shocks:  # issue #22: the walk's sd under either parameterization
+        extras[f"sigma_h_{s}"] = compiled.sigma_h_value(s, params)
     for s, path in h.items():
         extras[f"h_{s}"] = path
     # S9 E4: ``Z`` is the constant part; the KF's Z_t path is built by the

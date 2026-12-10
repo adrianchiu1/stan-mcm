@@ -23,13 +23,27 @@ from typing import Any, Mapping
 from specs.schema.authored import AuthoredOptions
 
 
-def normal(mu: float, sd: float, *, lower: float | None = None, upper: float | None = None) -> dict:
+def _bound(b):
+    if isinstance(b, (list, tuple)):
+        return [t if isinstance(t, str) else float(t) for t in b]
+    return b if isinstance(b, str) else float(b)
+
+
+def normal(mu: float, sd: float, *, lower=None, upper=None) -> dict:
+    """``normal(mu, sd)``, optionally truncated; a bound is a number, a
+    linear expression in other parameters (``"1 - rho2"``, issue #22) or a
+    list of those (the tightest applies)."""
     out: dict[str, Any] = {"dist": "normal", "mu": float(mu), "sd": float(sd)}
     if lower is not None:
-        out["lower"] = float(lower)
+        out["lower"] = _bound(lower)
     if upper is not None:
-        out["upper"] = float(upper)
+        out["upper"] = _bound(upper)
     return out
+
+
+def inv_gamma(alpha: float, beta: float) -> dict:
+    """Issue #22: ``inv_gamma(alpha, beta)`` (shape, scale) on a variance."""
+    return {"dist": "inv_gamma", "alpha": float(alpha), "beta": float(beta)}
 
 
 def half_normal(sd: float) -> dict:
@@ -45,16 +59,40 @@ def shock(sd: str) -> dict:
     return {"sd": sd}
 
 
+def variance_shock(var: str) -> dict:
+    """Issue #22: a constant shock whose declared parameter ``var`` is its
+    VARIANCE (inverse-gamma or half-normal)."""
+    return {"var": var}
+
+
+def log_var(series: str, first: int) -> dict:
+    """Issue #22: ``mu_h0 = ln Var(series)`` over the first ``first``
+    estimation rows (levels, ddof = 1)."""
+    return {"anchor": "log_var", "series": series, "first": int(first)}
+
+
 def log_var_diff(series: str, fraction: float = 1.0) -> dict:
     """``mu_h0 = ln(fraction * Var(Delta series))`` (UCSV's equal-split anchor)."""
     return {"anchor": "log_var_diff", "series": series, "fraction": float(fraction)}
 
 
-def sv(*, sigma_h: float = 0.2, h0_sd: float = 1.0, mu_h0: float | dict = 0.0) -> dict:
+def sv(*, sigma_h: float | None = None, h0_sd: float | None = None, mu_h0: float | dict = 0.0,
+       var_h: dict | None = None, h0: str = "random") -> dict:
     """SV on a shock: ``sigma_h`` is the half_normal scale of the
-    log-variance random walk, ``h0_sd`` the sd of ``h_0 ~ N(mu_h0, .)``,
-    ``mu_h0`` a number or :func:`log_var_diff`."""
-    return {"sv": {"sigma_h": half_normal(sigma_h), "h0_sd": float(h0_sd), "mu_h0": mu_h0}}
+    log-variance random walk (default 0.2), ``h0_sd`` the sd of ``h_0 ~
+    N(mu_h0, .)`` (default 1.0), ``mu_h0`` a number, :func:`log_var_diff` or
+    :func:`log_var`. Issue #22: ``var_h`` (an :func:`inv_gamma`) puts the
+    prior on the walk's variance instead; ``h0="fixed"`` makes h_0 = mu_h0."""
+    block: dict[str, Any] = {"mu_h0": mu_h0}
+    if var_h is not None:
+        block["var_h"] = dict(var_h)
+    else:
+        block["sigma_h"] = half_normal(0.2 if sigma_h is None else sigma_h)
+    if h0 != "random":
+        block["h0"] = h0
+    else:
+        block["h0_sd"] = float(1.0 if h0_sd is None else h0_sd)
+    return {"sv": block}
 
 
 def first_obs(observable: str) -> dict:
@@ -63,6 +101,21 @@ def first_obs(observable: str) -> dict:
 
 def init(mean: float | dict, sd: float) -> dict:
     return {"mean": mean, "sd": float(sd)}
+
+
+def init_slots(*slots: tuple) -> dict:
+    """Issue #22: one ``(mean, sd)`` per slot of a state, in slot order."""
+    return {"slots": [{"mean": m, "sd": float(sd)} for m, sd in slots]}
+
+
+def presample(observable: str, lag: int) -> dict:
+    """Issue #22: the observable ``lag`` rows before the first estimation row."""
+    return {"presample": observable, "lag": int(lag)}
+
+
+def mean_diff(observable: str, first: int, scale: float = 1.0) -> dict:
+    """Issue #22: ``scale x`` the mean first difference over the first ``first`` estimation rows."""
+    return {"mean_diff": observable, "first": int(first), "scale": float(scale)}
 
 
 def window_mean(of: Mapping[str, float] | str, *, start: str, end: str, value: float, sd: float) -> dict:

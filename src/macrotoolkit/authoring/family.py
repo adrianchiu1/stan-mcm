@@ -54,13 +54,19 @@ def stan_inits_and_h(compiled: CompiledModel, params: dict, priors: dict, anchor
     inits = {name: float(params[name]) for name in compiled.param_names}
     h: dict[str, np.ndarray] = {}
     for s in compiled.sv_shocks:
-        sd = float(priors[f"mu_h0_{s}"]["sd"])
         mu = float(anchors[f"mu_h0_{s}"])
+        scale = compiled.sigma_h_value(s, params)  # issue #22: sqrt(v_h) under an inverse-gamma prior
+        if compiled.sv_h0_fixed(s):  # issue #22: h_0 = mu_h0, no h_0 parameter
+            nu = rng.standard_normal(T)
+            inits[f"nu_{s}"] = nu
+            h[s] = sv_rw_noncentered(mu, scale, nu)
+            continue
+        sd = float(priors[f"mu_h0_{s}"]["sd"])
         raw = (float(params[f"h0_{s}"]) - mu) / sd
         nu = rng.standard_normal(T)
         inits[f"h0_{s}_raw"] = raw
         inits[f"nu_{s}"] = nu
-        h[s] = sv_rw_noncentered(mu + sd * raw, float(params[f"sigma_h_{s}"]), nu)
+        h[s] = sv_rw_noncentered(mu + sd * raw, scale, nu)
     return inits, h
 
 

@@ -65,8 +65,12 @@ data {
   vector[{{ n }}] xi00;              // initial state mean xi_{0|0} (explicit)
   matrix[{{ n }}, {{ n }}] P00;       // initial state covariance P_{0|0}
 {% endif %}
-{% for s in sv_shocks %}
-  real mu_h0_{{ s }};                 // h_0 prior mean for shock {{ s }} (anchor)
+{% for b in sv_blocks %}
+{% if b.h0_fixed %}
+  real mu_h0_{{ b.shock }};                 // h_0 for shock {{ b.shock }}, fixed (anchor)
+{% else %}
+  real mu_h0_{{ b.shock }};                 // h_0 prior mean for shock {{ b.shock }} (anchor)
+{% endif %}
 {% endfor %}
 {% if restrictions %}
   int<lower=1> n_acc;                 // restrictions (accumulators)
@@ -128,8 +132,14 @@ parameters {
   {{ p.decl }}
 {% endfor %}
 {% for b in sv_blocks %}
+{% if b.var_h %}
+  real<lower=0> v_h_{{ b.shock }};       // log-variance RW VARIANCE, shock {{ b.shock }} (sigma_h = sqrt)
+{% else %}
   real<lower=0> sigma_h_{{ b.shock }};   // log-variance RW scale, shock {{ b.shock }}
+{% endif %}
+{% if not b.h0_fixed %}
   real h0_{{ b.shock }}_raw;             // non-centered: h_0 = mu_h0 + sd * raw
+{% endif %}
   vector[T] nu_{{ b.shock }};            // non-centered SV innovations
 {% endfor %}
 }
@@ -137,7 +147,7 @@ parameters {
 transformed parameters {
 {% for b in sv_blocks %}
   vector[T] h_{{ b.shock }} = sv_rw_noncentered(
-      mu_h0_{{ b.shock }} + {{ b.h0_sd }} * h0_{{ b.shock }}_raw, sigma_h_{{ b.shock }}, nu_{{ b.shock }});
+      {{ b.h0_expr }}, {{ b.scale_expr }}, nu_{{ b.shock }});
 {% endfor %}
 {% if not F.numeric %}
   matrix[{{ n }}, {{ n }}] F = rep_matrix(0, {{ n }}, {{ n }});
@@ -226,7 +236,9 @@ model {
 {% endfor %}
 {% for b in sv_blocks %}
   {{ b.sigma_h_prior }}
+{% if not b.h0_fixed %}
   h0_{{ b.shock }}_raw ~ std_normal();   // h_0 ~ N(mu_h0, sd^2), non-centered
+{% endif %}
   nu_{{ b.shock }} ~ std_normal();       // non-centered SV innovations
 {% endfor %}
 

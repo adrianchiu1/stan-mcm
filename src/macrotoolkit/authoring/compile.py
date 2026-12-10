@@ -42,7 +42,15 @@ from typing import Any, Mapping
 import numpy as np
 
 from macrotoolkit.families.base import Const, ExogLag, ObsLag, ObsLagMean, StateSpaceMeta
-from specs.schema.authored import AuthoredOptions, FirstObs, LogVarDiffAnchor, parse_slot_key
+from specs.schema.authored import (
+    AuthoredOptions,
+    FirstObs,
+    LogVarAnchor,
+    LogVarDiffAnchor,
+    MeanDiffAnchor,
+    PresampleObs,
+    parse_slot_key,
+)
 from specs.schema.authored_structure import CONST_STATE, ModelStructure
 from specs.schema.equations import Expr, Num, evaluate
 
@@ -158,7 +166,7 @@ class CompiledModel:
     structure: ModelStructure
     meta: StateSpaceMeta
     prior_table: dict[str, dict[str, Any]]
-    bounds: dict[str, tuple[float | None, float | None]]
+    bounds: dict[str, tuple[Any, Any]]
     q_terms: dict[tuple[int, int], tuple[_QTerm, ...]]
     canonical_id: str
     r_terms: dict[tuple[int, int], tuple[_RTerm, ...]] = None  # type: ignore[assignment]
@@ -187,14 +195,35 @@ class CompiledModel:
         declared parameters plus ``sigma_h_<s>`` per SV shock (``h0_<s>``
         is drawn too but enters the program non-centered as
         ``h0_<s>_raw``)."""
-        return tuple(self.structure.params) + tuple(f"sigma_h_{s}" for s in self.sv_shocks)
+        return tuple(self.structure.params) + tuple(self.sv_scale_param(s) for s in self.sv_shocks)
+
+    def sv_scale_param(self, shock: str) -> str:
+        """The SV walk's parameter: ``sigma_h_<s>`` (half-normal scale) or,
+        issue #22, ``v_h_<s>`` (inverse-gamma variance; sigma_h = sqrt)."""
+        return f"{self.options.shocks[shock].sv.scale_param_prefix}_{shock}"
+
+    def sv_h0_fixed(self, shock: str) -> bool:
+        """Issue #22: ``h_0 = mu_h0`` exactly (no h_0 parameter)."""
+        return self.options.shocks[shock].sv.h0 == "fixed"
+
+    def sigma_h_value(self, shock: str, params: Mapping[str, float]) -> float:
+        """The walk's sd at a parameter point, either parameterization."""
+        if self.options.shocks[shock].sv.var_h is not None:
+            return float(np.sqrt(float(params[f"v_h_{shock}"])))
+        return float(params[f"sigma_h_{shock}"])
+
+    def shock_is_variance(self, shock: str) -> bool:
+        """Issue #22: the shock's parameter carries its VARIANCE (``var:``)."""
+        return self.options.shocks[shock].var is not None
 
     def shock_variance_expr(self, shock: str) -> str:
         """How the shock's VARIANCE is written in Stan: ``square(sigma)``
-        for a constant scale, ``exp(h_<shock>[t])`` for SV (h is
-        log-VARIANCE)."""
+        for a constant scale, the parameter itself for a ``var:`` shock
+        (issue #22), ``exp(h_<shock>[t])`` for SV (h is log-VARIANCE)."""
         if shock in self.sv_shocks:
             return f"exp(h_{shock}[t])"
+        if self.shock_is_variance(shock):
+            return self.structure.shock_scale_param[shock]
         return f"square({self.structure.shock_scale_param[shock]})"
 
     # --- numeric matrices ---------------------------------------------
@@ -269,8 +298,10 @@ class CompiledModel:
                     f"build_matrices: shock {shock!r} has SV; pass its log-variance path in h={{'{shock}': (T,)}}."
                 )
             return np.exp(np.asarray(h[shock], dtype=np.float64))  # h is log-VARIANCE
-        sd = float(params[self.structure.shock_scale_param[shock]])
-        return sd * sd  # Stan's square()
+        value = float(params[self.structure.shock_scale_param[shock]])
+        if self.shock_is_variance(shock):
+            return value  # issue #22: the parameter is the variance
+        return value * value  # Stan's square()
 
     def build_Q(self, params: Mapping[str, float], h: Mapping[str, np.ndarray] | None = None, T: int | None = None) -> np.ndarray:
         """``Q`` (n, n) when no state shock has SV, else the (T, n, n)
@@ -407,19 +438,60 @@ class CompiledModel:
     def initial_state(self, series: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         """Explicit ``(xi00, P00)``: every slot of a state gets its declared
         marginal (``first_obs`` = the observable's first ESTIMATION-row
-        value), a priori independent -- lw_sv's documented simplification."""
+        value), a priori independent -- lw_sv's documented simplification.
+        Issue #22: per-slot marginals (``slots``), with means from the data
+        (:meth:`_slot_mean`)."""
         L = self.lag_depth
         xi00 = np.zeros(self.meta.n_state)
         P00 = np.zeros((self.meta.n_state, self.meta.n_state))
+        seen: dict[str, int] = {}
         for i, (name, _) in enumerate(self.meta.state_labels):
             if name == CONST_STATE:  # S8 E1: the deterministic unit state carrying drifts
                 xi00[i] = 1.0
                 continue
             init = self.options.initial_state[name]
-            mean = float(series[init.mean.first_obs][L]) if isinstance(init.mean, FirstObs) else float(init.mean)
+            if init.slots is None:
+                mean = float(series[init.mean.first_obs][L]) if isinstance(init.mean, FirstObs) else float(init.mean)
+                sd = float(init.sd)
+            else:
+                j = seen.get(name, 0)
+                seen[name] = j + 1
+                slot = init.slots[j]
+                mean, sd = self._slot_mean(name, slot.mean, series), float(slot.sd)
             xi00[i] = mean
-            P00[i, i] = float(init.sd) ** 2
+            P00[i, i] = sd ** 2
         return xi00, P00
+
+    def _slot_mean(self, state: str, mean, series: Mapping[str, np.ndarray]) -> float:
+        """Issue #22: a slot mean -- a number, ``first_obs`` (the first
+        estimation row), ``presample`` (``lag`` rows before it) or
+        ``mean_diff`` (``scale`` x the mean first difference over the first
+        ``first`` estimation rows)."""
+        L = self.lag_depth
+        if isinstance(mean, FirstObs):
+            return float(series[mean.first_obs][L])
+        if isinstance(mean, PresampleObs):
+            if mean.lag > L:
+                raise ValueError(
+                    f"initial_state[{state!r}]: presample {mean.presample}[-{mean.lag}] needs {mean.lag} pre-sample rows; "
+                    f"the model's lag depth gives {L}."
+                )
+            value = float(series[mean.presample][L - mean.lag])
+            if not np.isfinite(value):
+                raise ValueError(f"initial_state[{state!r}]: presample {mean.presample}[-{mean.lag}] is missing.")
+            return value
+        if isinstance(mean, MeanDiffAnchor):
+            x = np.asarray(series[mean.mean_diff], dtype=np.float64)
+            if L < 1 or mean.first > x.shape[0] - L:
+                raise ValueError(
+                    f"initial_state[{state!r}]: mean_diff over the first {mean.first} estimation rows needs one pre-sample "
+                    f"row and {mean.first} estimation rows; the data have {L} and {x.shape[0] - L}."
+                )
+            d = x[L : L + mean.first] - x[L - 1 : L - 1 + mean.first]
+            if not np.all(np.isfinite(d)):
+                raise ValueError(f"initial_state[{state!r}]: mean_diff of {mean.mean_diff!r} meets a missing value.")
+            return float(mean.scale * np.mean(d))
+        return float(mean)
 
     def anchors(self, series: Mapping[str, np.ndarray]) -> dict[str, float]:
         """``{mu_h0_<shock>: value}`` per SV shock: the declared constant, or
@@ -436,6 +508,14 @@ class CompiledModel:
                 if not (np.isfinite(v) and v > 0.0):
                     raise ValueError(f"mu_h0 anchor for shock {shock!r}: Var(Delta {anchor.series}) = {v!r} is not positive/finite -- degenerate data?")
                 out[f"mu_h0_{shock}"] = float(np.log(anchor.fraction * v))
+            elif isinstance(anchor, LogVarAnchor):  # issue #22: levels, the first `first` estimation rows
+                s = series[anchor.series][L : L + anchor.first]
+                if s.shape[0] < anchor.first:
+                    raise ValueError(f"mu_h0 anchor for shock {shock!r} needs {anchor.first} estimation rows of {anchor.series!r}; got {s.shape[0]}.")
+                v = float(np.var(s, ddof=1))
+                if not (np.isfinite(v) and v > 0.0):
+                    raise ValueError(f"mu_h0 anchor for shock {shock!r}: Var({anchor.series}) = {v!r} over the first {anchor.first} rows is not positive/finite.")
+                out[f"mu_h0_{shock}"] = float(np.log(v))
             else:
                 out[f"mu_h0_{shock}"] = float(anchor)
         return out
@@ -639,39 +719,91 @@ class CompiledModel:
             priors[name] = merged
         return priors
 
+    def bound_values(self, name: str, params: Mapping[str, float]) -> tuple[float | None, float | None]:
+        """``(lower, upper)`` of ``name`` at a parameter point: a dependent
+        bound (issue #22) evaluated as the template's ``fmax``/``fmin``."""
+        from specs.schema.equations import evaluate, parse_expression
+
+        def value(b, side):
+            if b is None or not isinstance(b, tuple):
+                return b
+            vals = [evaluate(parse_expression(t), params) if isinstance(t, str) else float(t) for t in b]
+            return max(vals) if side == "lower" else min(vals)
+
+        lower, upper = self.bounds.get(name, (None, None))
+        return value(lower, "lower"), value(upper, "upper")
+
+    @staticmethod
+    def _static_part(b, side: str) -> float | None:
+        if not isinstance(b, tuple):
+            return b
+        nums = [float(t) for t in b if not isinstance(t, str)]
+        if not nums:
+            return None
+        return max(nums) if side == "lower" else min(nums)
+
+    def _draw_one(self, name: str, entry: Mapping[str, Any], rng: np.random.Generator) -> float:
+        lower, upper = self.bounds.get(name, (None, None))
+        lower, upper = self._static_part(lower, "lower"), self._static_part(upper, "upper")
+        dist = entry["dist"]
+        if dist == "normal":
+            for _ in range(10_000):
+                v = rng.normal(entry["mu"], entry["sd"])
+                if (lower is None or v > lower) and (upper is None or v < upper):
+                    return float(v)
+            raise RuntimeError(
+                f"sample_prior_params: failed to draw {name!r} inside ({lower}, {upper}) within 10,000 attempts -- "
+                f"the resolved prior (mu={entry['mu']}, sd={entry['sd']}) puts essentially no mass on the support."
+            )
+        if dist == "half_normal":
+            return float(abs(rng.normal(0.0, entry["sd"])))
+        if dist == "beta":
+            return float(rng.beta(entry["a"], entry["b"]))
+        if dist == "inv_gamma":  # issue #22: 1 / Gamma(shape alpha, rate beta)
+            return float(1.0 / rng.gamma(entry["alpha"], 1.0 / entry["beta"]))
+        raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")  # pragma: no cover -- the schema's Prior union
+
     def sample_prior_params(self, priors: Mapping[str, Mapping[str, Any]], rng: np.random.Generator, anchors: Mapping[str, float] | None = None) -> dict[str, float]:
         """ONE parameter point from the resolved prior, with the template's
         own semantics (truncation by rejection on the parameter's support;
-        half_normal = |N(0, sd^2)|; beta). SV shocks add ``sigma_h_<s>`` and
-        the realized ``h0_<s>`` ~ N(mu_h0_<s>, h0_sd^2) at the supplied
-        anchors."""
+        half_normal = |N(0, sd^2)|; beta; inverse gamma). SV shocks add
+        ``sigma_h_<s>`` (derived from ``v_h_<s>`` under an inverse-gamma
+        prior, issue #22) and the realized ``h0_<s>`` ~ N(mu_h0_<s>,
+        h0_sd^2) at the supplied anchors (exactly ``mu_h0_<s>`` when h_0 is
+        fixed). Dependent bounds (issue #22): the parameters they tie are
+        redrawn together until the joint region holds -- the product of the
+        priors restricted to that region, as the template's support is."""
         out: dict[str, float] = {}
         for name in self.param_names:
-            entry = priors[name]
-            lower, upper = self.bounds.get(name, (None, None))
-            dist = entry["dist"]
-            if dist == "normal":
-                for _ in range(10_000):
-                    v = rng.normal(entry["mu"], entry["sd"])
-                    if (lower is None or v > lower) and (upper is None or v < upper):
-                        out[name] = float(v)
-                        break
-                else:
-                    raise RuntimeError(
-                        f"sample_prior_params: failed to draw {name!r} inside ({lower}, {upper}) within 10,000 attempts -- "
-                        f"the resolved prior (mu={entry['mu']}, sd={entry['sd']}) puts essentially no mass on the support."
-                    )
-            elif dist == "half_normal":
-                out[name] = float(abs(rng.normal(0.0, entry["sd"])))
-            elif dist == "beta":
-                out[name] = float(rng.beta(entry["a"], entry["b"]))
-            else:  # pragma: no cover -- the schema's Prior union
-                raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")
+            out[name] = self._draw_one(name, priors[name], rng)
+        deps = self.options.bound_dependencies()
+        if deps:
+            group = [n for n in self.param_names if n in deps or any(n in refs for refs in deps.values())]
+
+            def inside() -> bool:
+                for name in deps:
+                    lo, up = self.bound_values(name, out)
+                    if (lo is not None and not out[name] > lo) or (up is not None and not out[name] < up):
+                        return False
+                return True
+
+            for _ in range(100_000):
+                if inside():
+                    break
+                for name in group:
+                    out[name] = self._draw_one(name, priors[name], rng)
+            else:
+                raise RuntimeError(f"sample_prior_params: no draw of {group} met the dependent bounds within 100,000 attempts.")
         for shock in self.sv_shocks:
+            if self.options.shocks[shock].sv.var_h is not None:
+                out[f"sigma_h_{shock}"] = self.sigma_h_value(shock, out)
             key = f"mu_h0_{shock}"
             if anchors is None or key not in anchors:
                 raise ValueError(f"sample_prior_params: SV shock {shock!r} needs the data anchor {key!r} (CompiledModel.anchors).")
-            out[f"h0_{shock}"] = float(rng.normal(anchors[key], priors[key]["sd"]))
+            if self.sv_h0_fixed(shock):
+                out[f"h0_{shock}"] = float(anchors[key])
+            else:
+                out[f"h0_{shock}"] = float(rng.normal(anchors[key], priors[key]["sd"]))
         return out
 
     # --- stationarity (the identity gate's prior-point filter) ---------

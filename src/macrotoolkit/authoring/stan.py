@@ -109,13 +109,29 @@ def _zt_entries(compiled: CompiledModel) -> list[tuple[int, int, str]]:
     return out
 
 
-def _param_decl(name: str, entry: dict, bounds: tuple[float | None, float | None]) -> str:
+def _bound_text(b, side: str) -> str:
+    """A bound as Stan text: a number, or (issue #22) a dependent bound's
+    terms -- one term as itself, several nested in ``fmax`` (lower) or
+    ``fmin`` (upper)."""
+    if not isinstance(b, tuple):
+        return _fmt_num(b)
+    from specs.schema.equations import parse_expression
+
+    texts = [parse_expression(t).emit() if isinstance(t, str) else _fmt_num(t) for t in b]
+    fn = "fmax" if side == "lower" else "fmin"
+    out = texts[0]
+    for t in texts[1:]:
+        out = f"{fn}({out}, {t})"
+    return out
+
+
+def _param_decl(name: str, entry: dict, bounds: tuple) -> str:
     lower, upper = bounds
     constraint = []
     if lower is not None:
-        constraint.append(f"lower={_fmt_num(lower)}")
+        constraint.append(f"lower={_bound_text(lower, 'lower')}")
     if upper is not None:
-        constraint.append(f"upper={_fmt_num(upper)}")
+        constraint.append(f"upper={_bound_text(upper, 'upper')}")
     c = f"<{', '.join(constraint)}>" if constraint else ""
     return f"real{c} {name};"
 
@@ -128,6 +144,8 @@ def _prior_stmt(name: str, entry: dict) -> str:
         return f"{name} ~ normal(0, {_fmt_num(entry['sd'])});  // Half-N via <lower=0>"
     if dist == "beta":
         return f"{name} ~ beta({_fmt_num(entry['a'])}, {_fmt_num(entry['b'])});"
+    if dist == "inv_gamma":  # issue #22: shape, scale
+        return f"{name} ~ inv_gamma({_fmt_num(entry['alpha'])}, {_fmt_num(entry['beta'])});"
     raise ValueError(f"Unknown prior dist {dist!r} for {name!r}.")  # pragma: no cover
 
 
@@ -142,15 +160,23 @@ def render_context(compiled: CompiledModel, priors: dict[str, dict]) -> dict[str
     sv_meas = any(s in compiled.sv_shocks for s in meta.measurement_shocks)
 
     params = []
-    for name in st.params:
+    # Issue #22: a parameter is declared after those its bounds reference
+    # (declaration order otherwise, so existing programs are unchanged).
+    for name in compiled.options.parameter_order():
         params.append({"name": name, "decl": _param_decl(name, priors[name], compiled.bounds[name]), "prior": _prior_stmt(name, priors[name])})
     sv_blocks = []
     for s in compiled.sv_shocks:
+        scale = compiled.sv_scale_param(s)
+        fixed = compiled.sv_h0_fixed(s)
+        var_h = scale.startswith("v_h_")
         sv_blocks.append(
             {
                 "shock": s,
-                "sigma_h_prior": _prior_stmt(f"sigma_h_{s}", priors[f"sigma_h_{s}"]),
-                "h0_sd": _fmt_num(priors[f"mu_h0_{s}"]["sd"]),
+                "sigma_h_prior": _prior_stmt(scale, priors[scale]),
+                "h0_fixed": fixed,
+                "var_h": var_h,
+                "h0_expr": f"mu_h0_{s}" if fixed else f"mu_h0_{s} + {_fmt_num(priors[f'mu_h0_{s}']['sd'])} * h0_{s}_raw",
+                "scale_expr": f"sqrt({scale})" if var_h else scale,
                 "kind": "state" if s in meta.state_shocks else "measurement",
             }
         )

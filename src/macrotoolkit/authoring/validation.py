@@ -185,6 +185,8 @@ def _ranked(compiled: CompiledModel, anchors: Mapping[str, float], priors: Mappi
     own line, G4's/UCSV's pattern)."""
     out: list = list(compiled.param_names)
     for s in compiled.sv_shocks:
+        if compiled.sv_h0_fixed(s):  # issue #22: h_0 is data, nothing to rank
+            continue
         mu, sd = float(anchors[f"mu_h0_{s}"]), float(priors[f"mu_h0_{s}"]["sd"])
 
         def extract(fit, raw=f"h0_{s}_raw", mu=mu, sd=sd):

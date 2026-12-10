@@ -438,6 +438,19 @@ def parse_equation(text: str) -> ParsedEquation:
     return ParsedEquation(lhs_name=tok.text, lhs_lag=lag or 0, rhs=rhs)
 
 
+def parse_expression(text: str) -> Expr:
+    """Parse a bare expression (no ``=``), e.g. a dependent parameter
+    bound ``"1 - rho2"`` (issue #22)."""
+    if not isinstance(text, str) or not text.strip():
+        raise EquationSyntaxError(f"An expression must be a non-empty string; got {text!r}.")
+    p = _Parser(text)
+    node = p.parse_expr()
+    tok = p.peek()
+    if tok.kind != "end":
+        raise EquationSyntaxError(f"Expression {text!r}: unexpected {tok.text!r} at position {tok.pos}.")
+    return node
+
+
 def canonical_equation(text: str) -> str:
     """The canonical re-emission of an equation string (the form that
     enters the spec's serialization and therefore the run-identity hash)."""

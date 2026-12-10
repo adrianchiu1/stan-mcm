@@ -46,7 +46,13 @@ from macrotoolkit.authoring.dsl import (  # noqa: F401
     normal,
     shock,
     sv,
+    init_slots,
+    inv_gamma,
+    log_var,
+    mean_diff,
     period_mean,
+    presample,
+    variance_shock,
     window_mean,
 )
 from macrotoolkit.authoring.var import minnesota_priors, var, var_parts  # noqa: F401
@@ -70,4 +76,10 @@ __all__ = [
     "log_var_diff",
     "window_mean",
     "period_mean",
+    "inv_gamma",
+    "variance_shock",
+    "log_var",
+    "init_slots",
+    "presample",
+    "mean_diff",
 ]
